@@ -97,8 +97,8 @@ pub async fn start_queue(
     let hw = state.env.hw_encoder(&ffmpeg);
 
     let cancelled = Arc::new(AtomicBool::new(false));
-    let children: Arc<AsyncMutex<Vec<(String, Arc<AsyncMutex<Child>>)>>> =
-        = Arc::new(AsyncMutex::new(Vec::new()));
+    let children: Arc<AsyncMutex<Vec<(String, Arc<AsyncMutex<Child>>)> > > =
+        Arc::new(AsyncMutex::new(Vec::new()));
 
     let slot = state.queue.running.clone();
     {
@@ -366,7 +366,7 @@ async fn render_video(
             0.0,
             aggregate.overall(),
             &format!("Mulai render {} ({} part)", title_for_naming, spans.len()),
-            output_dir.display().to_string(),
+            &output_dir.display().to_string(),
         ),
     )
     .ok();
@@ -519,7 +519,7 @@ async fn render_part(
                     1.0,
                     aggregate.overall(),
                     &format!("frame poster gagal: {e}"),
-                    final_path.display().to_string(),
+                    &final_path.display().to_string(),
                 ),
             )
             .ok();
@@ -600,7 +600,7 @@ async fn render_part(
                 1.0,
                 aggregate.overall(),
                 &err,
-                final_path.display().to_string(),
+                &final_path.display().to_string(),
             ),
         )
         .ok();
@@ -628,7 +628,7 @@ async fn render_part(
                 1.0,
                 aggregate.overall(),
                 "OK",
-                final_path.display().to_string(),
+                &final_path.display().to_string(),
             ),
         )
         .ok();
@@ -646,7 +646,7 @@ async fn render_part(
                 1.0,
                 aggregate.overall(),
                 "gagal memindahkan file hasil",
-                final_path.display().to_string(),
+                &final_path.display().to_string(),
             ),
         )
         .ok();
