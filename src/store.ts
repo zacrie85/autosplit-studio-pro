@@ -19,6 +19,10 @@ export interface PartState {
   count: number;
   progress: number;
   status: "pending" | "rendering" | "done" | "error";
+  /** Date.now() of part-start — drives the elapsed/ETA readout (bug #1b). */
+  startedAt?: number;
+  /** Last progress tick, for smooth elapsed time between events. */
+  lastTick?: number;
   outputPath?: string;
   message?: string;
 }
@@ -42,6 +46,8 @@ interface AppStore {
 
   // queue runtime
   queueRunning: boolean;
+  /** Date.now() when the queue started — overall ETA readout (bug #1b). */
+  queueStartedAt: number | null;
   overall: number;
   videoStates: Map<string, VideoState>;
   lastEvent?: QueueEvent;
@@ -128,6 +134,8 @@ function handleQueueEvent(get: () => AppStore, set: (p: Partial<AppStore>) => vo
         ...p,
         count: e.partCount,
         progress: e.kind === "part-done" ? 1 : e.progress,
+        startedAt: e.kind === "part-start" ? Date.now() : p.startedAt,
+        lastTick: e.kind === "part-progress" || e.kind === "part-done" ? Date.now() : p.lastTick,
         status:
           e.kind === "part-done" ? "done" : e.kind === "part-error" ? "error" : "rendering",
         outputPath: e.outputPath || p.outputPath,
@@ -140,7 +148,7 @@ function handleQueueEvent(get: () => AppStore, set: (p: Partial<AppStore>) => vo
     case "queue-done":
     case "queue-cancelled":
     case "queue-error": {
-      set({ queueRunning: false, overall: e.overall, lastEvent: e });
+      set({ queueRunning: false, queueStartedAt: null, overall: e.overall, lastEvent: e });
       get().showToast(e.message);
       break;
     }
@@ -157,6 +165,7 @@ export const useStore = create<AppStore>((set, get) => ({
   dirStatus: null,
 
   queueRunning: false,
+  queueStartedAt: null,
   overall: 0,
   videoStates: new Map(),
 
@@ -278,7 +287,7 @@ export const useStore = create<AppStore>((set, get) => ({
       get().showToast("Playlist kosong.");
       return;
     }
-    set({ queueRunning: true, overall: 0, videoStates: new Map(videos.map((v) => [v.id, { job: v, status: "queued", parts: new Map() }])) });
+    set({ queueRunning: true, queueStartedAt: Date.now(), overall: 0, videoStates: new Map(videos.map((v) => [v.id, { job: v, status: "queued", parts: new Map() }])) });
     try {
       await ipc.startQueue(settings, videos);
     } catch (err) {

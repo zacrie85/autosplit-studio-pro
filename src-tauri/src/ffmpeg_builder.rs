@@ -13,9 +13,12 @@
 //! * "Normal" presets pick the first available hardware encoder with a
 //!   guaranteed `libx264` fallback.
 
-use crate::poster_generator::{anullsrc_input_args, build_poster_video_chain, is_vertical};
+use crate::poster_generator::{
+    anullsrc_input_args, build_poster_video_chain, clamp_pos, fit_poster_text, is_vertical,
+    max_width_frac, min_font_size, poster_layout, TextLayer,
+};
 use crate::presets::{estimate_vbr_kbps, get_preset, video_bitrate_kbps};
-use crate::sanitize::fmt_secs;
+use crate::sanitize::{fmt_hex_color, fmt_secs};
 use crate::types::{AspectMode, ExportPresetId, RenderSettings, VideoJob};
 
 /// Even-number helper: FFmpeg encoders require even dimensions.
@@ -70,8 +73,15 @@ pub struct PartPlan {
     pub total_duration: f64,
     pub frame_ts: f64,
     pub dims: TargetDims,
-    pub title: String,
-    pub part_label: String,
+    /// Title text lines (auto-fitted & wrapped, ≤2 lines — bug #3).
+    pub title_lines: Vec<String>,
+    pub title_font_size: u32,
+    /// Part label lines (normally 1).
+    pub part_lines: Vec<String>,
+    pub part_font_size: u32,
+    /// Normalized center positions (bug #4).
+    pub title_pos: (f64, f64),
+    pub part_pos: (f64, f64),
     pub fps: u32,
 }
 
@@ -100,6 +110,22 @@ pub fn plan_part(
         format!("{} {:02}", poster.part_label_prefix.trim().to_uppercase(), part_index)
     };
     let _ = video_index;
+
+    // Auto-fit both text layers (bug #3): shrink → wrap → truncate.
+    let layout = poster_layout((dims.w, dims.h), dims.vertical);
+    let fitted_title = fit_poster_text(
+        &title,
+        dims.w as f64 * max_width_frac(true),
+        layout.title_font_size as f64,
+        min_font_size(dims.h, true) as f64,
+    );
+    let fitted_part = fit_poster_text(
+        &label,
+        dims.w as f64 * max_width_frac(false),
+        layout.part_font_size as f64,
+        min_font_size(dims.h, false) as f64,
+    );
+
     PartPlan {
         part_index,
         start_sec,
@@ -116,8 +142,12 @@ pub fn plan_part(
             poster.frame_timestamp_sec,
         ),
         dims,
-        title,
-        part_label: label,
+        title_lines: fitted_title.lines,
+        title_font_size: fitted_title.font_size,
+        part_lines: fitted_part.lines,
+        part_font_size: fitted_part.font_size,
+        title_pos: (clamp_pos(poster.title_pos_x), clamp_pos(poster.title_pos_y)),
+        part_pos: (clamp_pos(poster.part_pos_x), clamp_pos(poster.part_pos_y)),
         fps,
     }
 }
@@ -146,6 +176,22 @@ pub fn build_filter_complex(
 
     // ---------- poster intro (video) ----------
     if poster.enabled {
+        let title_layer = TextLayer {
+            lines: plan.title_lines.clone(),
+            font_size: plan.title_font_size,
+            color: fmt_hex_color(&poster.title_color, "FFFFFF"),
+            pos_x: plan.title_pos.0,
+            pos_y: plan.title_pos.1,
+            style: poster.title_frame_style,
+        };
+        let part_layer = TextLayer {
+            lines: plan.part_lines.clone(),
+            font_size: plan.part_font_size,
+            color: fmt_hex_color(&poster.accent_color, "818CF8"),
+            pos_x: plan.part_pos.0,
+            pos_y: plan.part_pos.1,
+            style: poster.frame_style,
+        };
         chains.push(build_poster_video_chain(&crate::poster_generator::PosterChainParams {
             input_index: INPUTS.frame,
             dims,
@@ -154,11 +200,9 @@ pub fn build_filter_complex(
             ken_burns: poster.ken_burns,
             vertical,
             font_path,
-            title: &plan.title,
-            part_label: &plan.part_label,
-            title_color: &poster.title_color,
+            title: title_layer,
+            part: part_layer,
             accent_color: &poster.accent_color,
-            frame_style: poster.frame_style,
             out_label: "pv",
         }));
     }
@@ -271,7 +315,7 @@ fn base_render_args(
     input: &str,
     plan: &PartPlan,
     settings: &RenderSettings,
-    font_path: &str,
+    _font_path: &str, // drawtext lives inside the filter graph, not the args
     job_has_audio: bool,
     map_audio: bool,
     graph: &str,

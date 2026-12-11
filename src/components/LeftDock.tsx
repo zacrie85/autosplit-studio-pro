@@ -16,6 +16,14 @@ function fmtDur(sec: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+/** Elapsed / ETA readout for a rendering part (bug #1b). */
+function partEta(p: { startedAt?: number; lastTick?: number; progress: number }): { elapsed: string; eta: string | null } | null {
+  if (!p.startedAt) return null;
+  const elapsedSec = Math.max(0, ((p.lastTick ?? Date.now()) - p.startedAt) / 1000);
+  const etaSec = p.progress > 0.04 && p.progress < 1 ? elapsedSec * (1 / p.progress - 1) : null;
+  return { elapsed: fmtDur(elapsedSec), eta: etaSec !== null ? fmtDur(etaSec) : null };
+}
+
 export function LeftDock() {
   const { videos, videoStates, addVideos, removeVideo, clearVideos, moveVideo, selectVideo, selectedVideoId } =
     useStore();
@@ -91,6 +99,8 @@ export function LeftDock() {
               const parts = Array.from(st?.parts.values() ?? []);
               const doneParts = parts.filter((p) => p.status === "done").length;
               const activePart = parts.find((p) => p.status === "rendering");
+              const errorPart = [...parts].reverse().find((p) => p.status === "error" && p.message);
+              const eta = activePart ? partEta(activePart) : null;
               return (
                 <div
                   key={v.id}
@@ -128,6 +138,17 @@ export function LeftDock() {
                     {activePart && (
                       <div className="mt-1">
                         <ProgressBar value={activePart.progress} tone="indigo" />
+                        {eta && (
+                          <div className="mt-0.5 text-[9.5px] font-medium text-indigo-300/80">
+                            berjalan {eta.elapsed}
+                            {eta.eta && ` · sisa ≈ ${eta.eta}`}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {errorPart && (
+                      <div className="mt-0.5 max-w-[210px] truncate text-[9.5px] text-red-300" title={errorPart.message}>
+                        ⚠ {errorPart.message}
                       </div>
                     )}
                   </div>

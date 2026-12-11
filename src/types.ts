@@ -4,6 +4,7 @@
 export type SplitMode = "fixedDuration" | "partCount";
 
 export type FrameStyle =
+  | "none"
   | "glassBox"
   | "neonBorder"
   | "cinematicRibbon"
@@ -44,6 +45,13 @@ export interface PosterSettings {
   transition: PosterTransition;
   transitionDurationSec: number;
   frameStyle: FrameStyle;
+  /** Independent frame style for the TITLE text layer (bug #5). */
+  titleFrameStyle: FrameStyle;
+  /** Normalized (0..1) CENTER position of the title / part label (bug #4). */
+  titlePosX: number;
+  titlePosY: number;
+  partPosX: number;
+  partPosY: number;
   fontFile: string;
   titleOverride: string;
   partLabelPrefix: string;
@@ -239,6 +247,120 @@ export function computeTargetDims(
   return { w, h, vertical: false };
 }
 
+// ---------------------------------------------------------------------------
+// Poster text layout — 1:1 mirror of poster_generator.rs (bugs #3/#4/#5)
+// ---------------------------------------------------------------------------
+
+/** Estimated advance width of one char in em units (bold display fonts).
+ *  MUST stay in sync with `char_em_width` in src-tauri poster_generator.rs. */
+export function charEmWidth(c: string): number {
+  const code = c.codePointAt(0) ?? 0;
+  if (/\s/.test(c)) return 0.32;
+  if (code >= 0x2e80) return 1.02; // CJK / fullwidth
+  if (c >= "A" && c <= "Z") return 0.7;
+  if (c >= "0" && c <= "9") return 0.58;
+  if (c >= "a" && c <= "z") return 0.55;
+  return 0.44;
+}
+
+export function textEmWidth(s: string): number {
+  let sum = 0;
+  for (const c of s) sum += charEmWidth(c);
+  return sum;
+}
+
+const EM_SAFETY = 1.1;
+
+function clampU32(v: number, lo: number, hi: number): number {
+  const r = Math.round(v);
+  return Math.min(hi, Math.max(lo, r));
+}
+
+/** Base (pre-fit) font sizes — mirror of poster_layout(). */
+export function posterFontSizes(vertical: boolean, h: number): { title: number; part: number } {
+  if (vertical) {
+    return { title: clampU32(h * 0.032, 24, 110), part: clampU32(h * 0.018, 14, 56) };
+  }
+  return { title: clampU32(h * 0.056, 22, 110), part: clampU32(h * 0.032, 14, 56) };
+}
+
+function minFontSize(h: number, title: boolean): number {
+  const v = h * (title ? 0.018 : 0.014);
+  return clampU32(v, title ? 14 : 11, 40);
+}
+
+function maxWidthFrac(title: boolean): number {
+  return title ? 0.88 : 0.62;
+}
+
+export function clampPos(v: number): number {
+  return Math.min(0.98, Math.max(0.02, v));
+}
+
+/** Greedy word-wrap, mirror of wrap_words() — returns [lines, dropped]. */
+function wrapWords(text: string, maxW: number, fs: number, maxLines: number): [string[], boolean] {
+  const unit = (s: string) => textEmWidth(s) * fs * EM_SAFETY;
+  const lines: string[] = [];
+  let cur = "";
+  let dropped = false;
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const cand = cur ? `${cur} ${word}` : word;
+    if (cur && unit(cand) > maxW) {
+      if (lines.length + 1 >= maxLines) {
+        dropped = true;
+        break;
+      }
+      lines.push(cur);
+      cur = word;
+    } else {
+      cur = cand;
+    }
+  }
+  if (cur || lines.length === 0) lines.push(cur);
+  return [lines, dropped];
+}
+
+export interface FittedText {
+  lines: string[];
+  fontSize: number;
+}
+
+/** Fit text inside maxW px: shrink → wrap to 2 lines → truncate with "…".
+ *  Mirror of fit_poster_text() in Rust. */
+export function fitPosterText(text: string, maxW: number, baseFs: number, minFs: number): FittedText {
+  const t = text.trim();
+  baseFs = Math.max(1, baseFs);
+  minFs = Math.max(6, minFs);
+  if (!t) return { lines: [""], fontSize: Math.round(baseFs) };
+  // 1) single line, shrink to fit (floor: rounding up could overflow)
+  const fsSingle = Math.floor(Math.min(maxW / Math.max(textEmWidth(t) * EM_SAFETY, 1e-6), baseFs));
+  if (fsSingle >= minFs) return { lines: [t], fontSize: fsSingle };
+  // 2) wrap into 2 lines, shrink until both fit without dropping words
+  for (let step = 0; step <= 8; step++) {
+    const fs = minFs + (baseFs - minFs) * (1 - step / 8);
+    const [lines, dropped] = wrapWords(t, maxW, fs, 2);
+    if (dropped || lines.length > 2) continue;
+    const widest = Math.max(...lines.map((l) => textEmWidth(l) * EM_SAFETY), 1e-6);
+    const fsFit = Math.min(maxW / widest, baseFs);
+    const [refit, refitDropped] = wrapWords(t, maxW, fsFit, 2);
+    if (!refitDropped && refit.length <= 2 && fsFit >= minFs) {
+      return { lines: refit, fontSize: Math.max(Math.floor(fsFit), Math.round(minFs)) };
+    }
+  }
+  // 3) truncate at min_fs across 2 lines with an ellipsis
+  const [lines] = wrapWords(t, maxW, minFs, 2);
+  if (lines.length) lines[lines.length - 1] += "…";
+  return { lines, fontSize: Math.round(minFs) };
+}
+
+/** Per-mode default CENTER positions (matches the legacy ffmpeg composition). */
+export function defaultPosterPositions(vertical: boolean): { title: { x: number; y: number }; part: { x: number; y: number } } {
+  if (vertical) {
+    return { title: { x: 0.5, y: 0.203 }, part: { x: 0.5, y: 0.125 } };
+  }
+  return { title: { x: 0.5, y: 0.688 }, part: { x: 0.5, y: 0.582 } };
+}
+
 export const DEFAULT_SETTINGS: RenderSettings = {
   outputFolder: "",
   subfolderPerVideo: true,
@@ -249,6 +371,11 @@ export const DEFAULT_SETTINGS: RenderSettings = {
     transition: "fade",
     transitionDurationSec: 0.5,
     frameStyle: "glassBox",
+    titleFrameStyle: "glassBox",
+    titlePosX: 0.5,
+    titlePosY: 0.688,
+    partPosX: 0.5,
+    partPosY: 0.582,
     fontFile: "Cinzel-Bold.ttf",
     titleOverride: "",
     partLabelPrefix: "PART",

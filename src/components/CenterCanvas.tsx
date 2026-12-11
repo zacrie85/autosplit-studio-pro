@@ -1,12 +1,22 @@
-/** CenterCanvas: live poster composition preview + safe-zone guides
- *  (TikTok / Reels / Shorts) + aspect ratio toggle (16:9 ↔ 9:16 auto-blur). */
+/** CenterCanvas: live poster composition preview — WYSIWYG mirror of the
+ *  ffmpeg poster chain (auto-fit text, independent title/part frame styles,
+ *  draggable title & part position), source-video player, safe-zone guides
+ *  and aspect ratio toggle (16:9 ↔ 9:16 auto-blur). */
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store";
-import { ipc } from "../ipc";
-import { PRESETS, computeTargetDims, type FrameStyle } from "../types";
+import { ipc, IS_TAURI } from "../ipc";
+import {
+  PRESETS,
+  computeTargetDims,
+  clampPos,
+  defaultPosterPositions,
+  fitPosterText,
+  posterFontSizes,
+  type FrameStyle,
+} from "../types";
 import { CollapseSection, Segmented, Toggle } from "./ui";
-import { MonitorPlay, Smartphone, ShieldCheck, Sparkles } from "lucide-react";
+import { Image as ImageIcon, MonitorPlay, Play, Smartphone, Sparkles, ShieldCheck } from "lucide-react";
 
 /** Load every bundled font once so canvas text uses the real families. */
 function useFontLoader(): Set<string> {
@@ -43,28 +53,40 @@ const SAFE_ZONES = {
   shorts: { top: 90, bottom: 180, side: 24, label: "Shorts" },
 } as const;
 
+interface Rect { x: number; y: number; w: number; h: number }
+
+interface DrawOpts {
+  vertical: boolean;
+  titleStyle: FrameStyle;
+  partStyle: FrameStyle;
+  fontFamily: string;
+  titleLines: string[];
+  titleFontSize: number;
+  partLines: string[];
+  partFontSize: number;
+  titlePos: { x: number; y: number };
+  partPos: { x: number; y: number };
+  accent: string;
+  titleColor: string;
+  kenBurns: boolean;
+  posterDur: number;
+  fadeInOut: boolean;
+  highlight: "title" | "part" | null;
+}
+
+/** Draw the poster exactly like layer_filters() in Rust; fills bboxesRef. */
 function drawPoster(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   t: number,
-  opts: {
-    vertical: boolean;
-    style: FrameStyle;
-    fontFamily: string;
-    title: string;
-    partLabel: string;
-    accent: string;
-    titleColor: string;
-    kenBurns: boolean;
-    posterDur: number;
-    fadeInOut: boolean;
-  },
+  opts: DrawOpts,
+  bboxes: { title: Rect | null; part: Rect | null },
 ) {
-  const { vertical, style, fontFamily, title, partLabel, accent } = opts;
+  const { vertical, titleStyle, partStyle, fontFamily } = opts;
 
   // background: stylized video frame placeholder
-  const zoom = opts.kenBurns ? 1 + 0.16 * (t % opts.posterDur) / opts.posterDur : 1.02;
+  const zoom = opts.kenBurns ? 1 + (0.16 * (t % opts.posterDur)) / opts.posterDur : 1.02;
   ctx.save();
   ctx.translate(w / 2, h / 2);
   ctx.scale(zoom, zoom);
@@ -75,7 +97,6 @@ function drawPoster(
   bg.addColorStop(1, "#052e2b");
   ctx.fillStyle = bg;
   ctx.fillRect(-w, -h, w * 3, h * 3);
-  // faint "frame" texture
   ctx.strokeStyle = "rgba(255,255,255,0.05)";
   ctx.lineWidth = 2;
   for (let i = 1; i < 4; i++) {
@@ -84,7 +105,6 @@ function drawPoster(
     ctx.lineTo((w * i) / 4, h);
     ctx.stroke();
   }
-  // play triangle
   ctx.fillStyle = "rgba(255,255,255,0.10)";
   ctx.beginPath();
   const cx = w * (vertical ? 0.5 : 0.42);
@@ -97,39 +117,28 @@ function drawPoster(
   ctx.fill();
   ctx.restore();
 
-  // 9:16 blurred background bar zones
   if (vertical) {
     ctx.fillStyle = "rgba(0,0,0,0.45)";
     ctx.fillRect(0, 0, w, h * 0.16);
   }
 
-  const titleFont = Math.round(vertical ? h * 0.032 : h * 0.056);
-  const partFont = Math.round(vertical ? h * 0.018 : h * 0.032);
   ctx.textAlign = "center";
-  ctx.textBaseline = "alphabetic";
+  ctx.textBaseline = "middle";
+  const accent = opts.accent;
+  const lineH = (fs: number) => fs * 1.32;
 
-  const titleY = vertical ? h * 0.185 + titleFont : h * 0.72;
-  const partY = vertical ? h * 0.115 + partFont : h * 0.60;
-  const cxT = w / 2;
-
-  ctx.font = `700 ${partFont}px "${fontFamily}", sans-serif`;
-  const partW = ctx.measureText(partLabel).width;
-
-  const drawTitle = (shadow: boolean) => {
-    ctx.font = `700 ${titleFont}px "${fontFamily}", sans-serif`;
-    if (shadow) {
-      ctx.shadowColor = "rgba(0,0,0,0.85)";
-      ctx.shadowBlur = Math.round(titleFont * 0.18);
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = Math.round(titleFont * 0.08);
-    }
-    ctx.fillStyle = opts.titleColor;
-    ctx.fillText(title, cxT, titleY);
+  const setShadow = (dx: number, dy: number, alpha: number, blur = 0) => {
+    ctx.shadowColor = `rgba(0,0,0,${alpha})`;
+    ctx.shadowBlur = blur;
+    ctx.shadowOffsetX = dx;
+    ctx.shadowOffsetY = dy;
+  };
+  const clearShadow = () => {
     ctx.shadowColor = "transparent";
     ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = 0;
   };
-
   const roundRect = (x: number, y: number, ww: number, hh: number, rr: number) => {
     ctx.beginPath();
     ctx.moveTo(x + rr, y);
@@ -140,82 +149,134 @@ function drawPoster(
     ctx.closePath();
   };
 
-  if (style === "glassBox") {
-    ctx.font = `700 ${partFont}px "${fontFamily}", sans-serif`;
-    roundRect(cxT - partW / 2 - 14, partY - partFont, partW + 28, partFont + 14, 8);
-    ctx.fillStyle = "rgba(0,0,0,0.42)";
-    ctx.fill();
-    ctx.strokeStyle = "rgba(255,255,255,0.4)";
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.fillStyle = accent;
-    ctx.fillText(partLabel, cxT, partY);
+  type Layer = {
+    kind: "title" | "part";
+    lines: string[];
+    fs: number;
+    pos: { x: number; y: number };
+    style: FrameStyle;
+  };
+  const layers: Layer[] = [
+    { kind: "title", lines: opts.titleLines, fs: opts.titleFontSize, pos: opts.titlePos, style: opts.titleStyle },
+    { kind: "part", lines: opts.partLines, fs: opts.partFontSize, pos: opts.partPos, style: opts.partStyle },
+  ];
 
-    ctx.font = `700 ${titleFont}px "${fontFamily}", sans-serif`;
-    const tw = ctx.measureText(title).width;
-    roundRect(cxT - tw / 2 - 22, titleY - titleFont, tw + 44, titleFont + 24, 12);
-    ctx.fillStyle = "rgba(255,255,255,0.16)";
-    ctx.fill();
-    ctx.strokeStyle = "rgba(255,255,255,0.30)";
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.fillStyle = opts.titleColor;
-    ctx.fillText(title, cxT, titleY);
-  } else if (style === "neonBorder") {
-    ctx.font = `700 ${titleFont}px "${fontFamily}", sans-serif`;
-    ctx.shadowColor = accent;
-    ctx.shadowBlur = titleFont * 0.5;
-    ctx.fillStyle = accent;
-    ctx.fillText(title, cxT, titleY);
-    ctx.shadowBlur = 0;
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = Math.max(2, titleFont * 0.06);
-    ctx.strokeText(title, cxT, titleY);
-    drawTitle(false);
-    ctx.font = `700 ${partFont}px "${fontFamily}", sans-serif`;
-    roundRect(cxT - partW / 2 - 12, partY - partFont, partW + 24, partFont + 14, 8);
-    ctx.fillStyle = "rgba(0,0,0,0.55)";
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.fillStyle = opts.titleColor;
-    ctx.fillText(partLabel, cxT, partY);
-  } else if (style === "cinematicRibbon") {
-    const bandY = vertical ? h * 0.085 : h * 0.55;
-    const bandH = vertical ? h * 0.215 : h * 0.26;
-    ctx.fillStyle = "rgba(0,0,0,0.72)";
-    ctx.fillRect(0, bandY, w, bandH);
-    ctx.strokeStyle = accent;
-    ctx.globalAlpha = 0.65;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(0, bandY, w, bandH);
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = accent;
-    ctx.font = `700 ${partFont}px "${fontFamily}", sans-serif`;
-    ctx.fillText(partLabel, cxT, partY);
-    drawTitle(true);
-  } else if (style === "pillBadge") {
-    ctx.font = `700 ${partFont}px "${fontFamily}", sans-serif`;
-    roundRect(cxT - partW / 2 - 16, partY - partFont, partW + 32, partFont + 16, (partFont + 16) / 2);
-    ctx.fillStyle = accent;
-    ctx.fill();
-    ctx.fillStyle = "#0B0B0F";
-    ctx.fillText(partLabel, cxT, partY);
-    drawTitle(true);
-  } else {
-    // cleanShadow
-    ctx.font = `700 ${partFont}px "${fontFamily}", sans-serif`;
-    ctx.shadowColor = "rgba(0,0,0,0.8)";
-    ctx.shadowOffsetX = 2;
-    ctx.shadowOffsetY = 2;
-    ctx.fillStyle = accent;
-    ctx.fillText(partLabel, cxT, partY);
-    ctx.shadowColor = "transparent";
-    drawTitle(true);
+  for (const layer of layers) {
+    const fs = layer.fs;
+    ctx.font = `700 ${fs}px "${fontFamily}", sans-serif`;
+    const isTitle = layer.kind === "title";
+    const color = isTitle ? opts.titleColor : accent;
+    const n = layer.lines.length;
+    const lineHpx = lineH(fs);
+    // ribbon bands follow the title position (mirror of CinematicRibbon)
+    if (layer.style === "cinematicRibbon" && isTitle) {
+      const bandH = vertical ? h * 0.215 : h * 0.26;
+      const bandY = Math.max(0, layer.pos.y * h - bandH / 2);
+      ctx.fillStyle = "rgba(0,0,0,0.72)";
+      ctx.fillRect(0, bandY, w, bandH);
+      ctx.save();
+      ctx.globalAlpha = 0.65;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(0, bandY, w, bandH);
+      ctx.restore();
+    }
+    layer.lines.forEach((line, i) => {
+      const y = layer.pos.y * h + (i - (n - 1) / 2) * lineHpx;
+      const cxp = layer.pos.x * w;
+      const tw = ctx.measureText(line).width;
+      const th = fs * 1.15;
+      // per-line frame styles (mirror of layer_filters per style)
+      if (layer.style === "glassBox") {
+        if (isTitle) {
+          const bw = Math.round(fs * 0.55);
+          roundRect(cxp - tw / 2 - bw, y - th / 2 - bw * 0.4, tw + 2 * bw, th + bw * 0.8, 12);
+          ctx.fillStyle = "rgba(255,255,255,0.16)";
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255,255,255,0.30)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        } else {
+          roundRect(cxp - tw / 2 - 12, y - th / 2 - 8, tw + 24, th + 16, 8);
+          ctx.fillStyle = "rgba(0,0,0,0.42)";
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255,255,255,0.40)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      } else if (layer.style === "pillBadge") {
+        const bw = Math.max(8, Math.round(fs * 0.42));
+        roundRect(cxp - tw / 2 - bw, y - th / 2 - bw * 0.35, tw + 2 * bw, th + bw * 0.7, (th + bw * 0.7) / 2);
+        ctx.fillStyle = accent;
+        ctx.fill();
+      } else if (layer.style === "cinematicRibbon" && !isTitle) {
+        roundRect(cxp - tw / 2 - 10, y - th / 2 - 6, tw + 20, th + 12, 6);
+        ctx.fillStyle = "rgba(0,0,0,0.55)";
+        ctx.fill();
+      }
+      // text passes (mirror of drawtext pass order)
+      if (layer.style === "neonBorder") {
+        setShadow(0, 0, 0, fs * 0.5);
+        ctx.fillStyle = accent;
+        ctx.fillText(line, cxp, y);
+        clearShadow();
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = Math.max(2, fs * 0.06);
+        ctx.strokeText(line, cxp, y);
+        ctx.fillStyle = isTitle ? opts.titleColor : color;
+        ctx.fillText(line, cxp, y);
+      } else if (layer.style === "cleanShadow") {
+        setShadow(...(isTitle ? [4, 4, 0.85] : [2, 2, 0.8]) as [number, number, number]);
+        ctx.fillStyle = color;
+        ctx.fillText(line, cxp, y);
+        clearShadow();
+      } else if (layer.style === "cinematicRibbon" && isTitle) {
+        setShadow(1, 1, 0.6);
+        ctx.fillStyle = color;
+        ctx.fillText(line, cxp, y);
+        clearShadow();
+      } else if (layer.style === "pillBadge") {
+        ctx.fillStyle = "#0B0B0F";
+        ctx.fillText(line, cxp, y);
+      } else if (layer.style === "none") {
+        setShadow(...(isTitle ? [3, 3, 0.65] : [2, 2, 0.65]) as [number, number, number]);
+        ctx.fillStyle = color;
+        ctx.fillText(line, cxp, y);
+        clearShadow();
+      } else {
+        // glassBox: plain colored text on the box drawn above
+        ctx.fillStyle = color;
+        ctx.fillText(line, cxp, y);
+      }
+      // remember bbox for dragging (multi-line: merge into one box)
+      const pad = layer.style === "glassBox" ? Math.round(fs * 0.55) + 4 : 10;
+      const lineBox = { x: cxp - tw / 2 - pad, y: y - th / 2 - 8, w: tw + 2 * pad, h: th + 16 };
+      const cur = bboxes[layer.kind];
+      if (cur) {
+        const x0 = Math.min(cur.x, lineBox.x);
+        const y0 = Math.min(cur.y, lineBox.y);
+        const x1 = Math.max(cur.x + cur.w, lineBox.x + lineBox.w);
+        const y1 = Math.max(cur.y + cur.h, lineBox.y + lineBox.h);
+        bboxes[layer.kind] = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+      } else {
+        bboxes[layer.kind] = lineBox;
+      }
+    });
   }
 
-  // fade edges hint
+  // drag highlight
+  if (opts.highlight) {
+    const b = bboxes[opts.highlight];
+    if (b) {
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = "rgba(129,140,248,0.9)";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+      ctx.restore();
+    }
+  }
+
   if (opts.fadeInOut) {
     const fade = ctx.createLinearGradient(0, 0, 0, h);
     fade.addColorStop(0, "rgba(0,0,0,0.55)");
@@ -251,6 +312,10 @@ function drawSafeZone(ctx: CanvasRenderingContext2D, w: number, h: number, zone:
 export function CenterCanvas() {
   const { settings, fonts, selectedVideoId, videos, showSafeZone, safeZone, setSafeZone, toggleSafeZone, setPoster, setSettings } = useStore();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bboxesRef = useRef<{ title: Rect | null; part: Rect | null }>({ title: null, part: null });
+  const dragRef = useRef<"title" | "part" | null>(null);
+  const hoverRef = useRef<"title" | "part" | null>(null);
+  const [playing, setPlaying] = useState(false);
   const loadedFonts = useFontLoader();
   const rafRef = useRef<number>(0);
 
@@ -269,11 +334,25 @@ export function CenterCanvas() {
   const title = settings.poster.titleOverride.trim() || selected?.title || "Judul Video Contoh";
   const partLabel = `${settings.poster.partLabelPrefix.trim().toUpperCase() || "PART"} 01`;
 
+  // auto-fit mirror of plan_part(): fit against REAL render dims, then scale
+  const fit = useMemo(() => {
+    const sizes = posterFontSizes(vertical, dims.h);
+    const fittedTitle = fitPosterText(title, dims.w * 0.88, sizes.title, /* min */ Math.max(14, Math.min(40, Math.round(dims.h * 0.018))));
+    const fittedPart = fitPosterText(partLabel, dims.w * 0.62, sizes.part, Math.max(11, Math.min(40, Math.round(dims.h * 0.014))));
+    return { title: fittedTitle, part: fittedPart };
+  }, [title, partLabel, vertical, dims.w, dims.h]);
+
+  useEffect(() => {
+    setPlaying(false);
+  }, [selectedVideoId]);
+
+  const cw = vertical ? 720 : 1280;
+  const ch = vertical ? 1280 : 720;
+  const scale = cw / dims.w; // canvas px per render px
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const cw = vertical ? 720 : 1280;
-    const ch = vertical ? 1280 : 720;
     canvas.width = cw;
     canvas.height = ch;
     const ctx = canvas.getContext("2d");
@@ -282,18 +361,31 @@ export function CenterCanvas() {
     const render = (now: number) => {
       const t = (now - start) / 1000;
       ctx.clearRect(0, 0, cw, ch);
-      drawPoster(ctx, cw, ch, t, {
-        vertical,
-        style: settings.poster.frameStyle,
-        fontFamily,
-        title,
-        partLabel,
-        accent: settings.poster.accentColor,
-        titleColor: settings.poster.titleColor,
-        kenBurns: settings.poster.kenBurns,
-        posterDur: settings.poster.durationSec,
-        fadeInOut: settings.fadeInOut,
-      });
+      drawPoster(
+        ctx,
+        cw,
+        ch,
+        t,
+        {
+          vertical,
+          titleStyle: settings.poster.titleFrameStyle,
+          partStyle: settings.poster.frameStyle,
+          fontFamily,
+          titleLines: fit.title.lines,
+          titleFontSize: Math.max(6, fit.title.fontSize * scale),
+          partLines: fit.part.lines,
+          partFontSize: Math.max(6, fit.part.fontSize * scale),
+          titlePos: { x: clampPos(settings.poster.titlePosX), y: clampPos(settings.poster.titlePosY) },
+          partPos: { x: clampPos(settings.poster.partPosX), y: clampPos(settings.poster.partPosY) },
+          accent: settings.poster.accentColor,
+          titleColor: settings.poster.titleColor,
+          kenBurns: settings.poster.kenBurns,
+          posterDur: settings.poster.durationSec,
+          fadeInOut: settings.fadeInOut,
+          highlight: dragRef.current ?? hoverRef.current,
+        },
+        bboxesRef.current,
+      );
       if (vertical && showSafeZone) {
         drawSafeZone(ctx, cw, ch, safeZone);
       }
@@ -301,7 +393,56 @@ export function CenterCanvas() {
     };
     rafRef.current = requestAnimationFrame(render);
     return () => cancelAnimationFrame(rafRef.current);
-  }, [vertical, fontFamily, title, partLabel, settings.poster, settings.fadeInOut, showSafeZone, safeZone]);
+  }, [vertical, cw, ch, scale, fontFamily, fit, settings.poster, settings.fadeInOut, showSafeZone, safeZone]);
+
+  // ----- drag title / part labels (bug #4) -----
+  const toCanvas = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current!;
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * canvas.width,
+      y: ((e.clientY - rect.top) / rect.height) * canvas.height,
+    };
+  };
+  const hitTest = (px: number, py: number): "title" | "part" | null => {
+    const inside = (b: Rect | null) => b && px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h;
+    if (inside(bboxesRef.current.part)) return "part";
+    if (inside(bboxesRef.current.title)) return "title";
+    return null;
+  };
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const { x, y } = toCanvas(e);
+    const target = hitTest(x, y);
+    if (!target) return;
+    dragRef.current = target;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setPoster(
+      target === "title"
+        ? { titlePosX: clampPos(x / cw), titlePosY: clampPos(y / ch) }
+        : { partPosX: clampPos(x / cw), partPosY: clampPos(y / ch) },
+    );
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const { x, y } = toCanvas(e);
+    if (dragRef.current) {
+      setPoster(
+        dragRef.current === "title"
+          ? { titlePosX: clampPos(x / cw), titlePosY: clampPos(y / ch) }
+          : { partPosX: clampPos(x / cw), partPosY: clampPos(y / ch) },
+      );
+    } else {
+      hoverRef.current = hitTest(x, y);
+      e.currentTarget.style.cursor = hoverRef.current ? "grab" : "default";
+    }
+  };
+  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (dragRef.current) {
+      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    }
+    dragRef.current = null;
+  };
+
+  const videoUrl = selected && IS_TAURI ? ipc.videoPreviewUrl(selected.path) : "";
 
   return (
     <section className="flex min-w-0 flex-1 flex-col gap-3 bg-gradient-to-b from-ink-950 to-ink-900 p-3">
@@ -327,7 +468,12 @@ export function CenterCanvas() {
                 { value: "verticalBlur", label: "9:16 Blur BG" },
               ]}
               value={settings.aspect}
-              onChange={(v) => setSettings({ aspect: v })}
+              onChange={(v) => {
+                setSettings({ aspect: v });
+                // reset text positions to the new composition's defaults
+                const d = defaultPosterPositions(v === "verticalBlur");
+                setPoster({ titlePosX: d.title.x, titlePosY: d.title.y, partPosX: d.part.x, partPosY: d.part.y });
+              }}
             />
           </div>
           <div className={vertical ? "w-64" : "pointer-events-none w-64 opacity-40"}>
@@ -353,24 +499,50 @@ export function CenterCanvas() {
               desc="zoompan filter"
             />
           </div>
+          {IS_TAURI && selected && videoUrl && (
+            <button
+              type="button"
+              className={`chip ${playing ? "bg-emerald-500/20 text-emerald-200" : "bg-indigo-500/20 text-indigo-200"}`}
+              onClick={() => setPlaying((p) => !p)}
+              title="Putar video sumber di dalam aplikasi (bug #2)"
+            >
+              {playing ? <ImageIcon size={11} /> : <Play size={11} />}
+              {playing ? "Poster Preview" : "Putar Video"}
+            </button>
+          )}
         </div>
 
         <div className="relative mt-2 flex items-center justify-center rounded-xl border border-white/[0.05] bg-black/40 p-4">
-          <canvas
-            ref={canvasRef}
-            className="max-h-[430px] w-auto rounded-lg shadow-panel"
-            style={{ maxWidth: "100%", height: "auto" }}
-          />
-          <div className="absolute bottom-2 left-1/2 flex -translate-x-1/2 items-center gap-1.5">
+          {playing && videoUrl ? (
+            <video
+              key={selected?.id}
+              src={videoUrl}
+              controls
+              autoPlay
+              className="max-h-[430px] w-auto rounded-lg shadow-panel"
+              style={{ maxWidth: "100%", height: "auto" }}
+            />
+          ) : (
+            <canvas
+              ref={canvasRef}
+              className="max-h-[430px] w-auto touch-none rounded-lg shadow-panel"
+              style={{ maxWidth: "100%", height: "auto" }}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerLeave={() => (hoverRef.current = null)}
+            />
+          )}
+          <div className="pointer-events-none absolute bottom-2 left-1/2 flex -translate-x-1/2 items-center gap-1.5">
             <span className="chip bg-black/70 text-indigo-200">
               <Smartphone size={11} /> Cover {settings.poster.durationSec}s
             </span>
             <span className="chip bg-black/70 text-emerald-300">
               <Sparkles size={11} /> {settings.poster.transition}
             </span>
-            {settings.poster.enabled && (
+            {!playing && (
               <span className="chip bg-black/70 text-zinc-300">
-                <ShieldCheck size={11} /> anullsrc 44.1 kHz
+                <ShieldCheck size={11} /> seret judul/part untuk menggeser
               </span>
             )}
           </div>

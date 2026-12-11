@@ -40,14 +40,26 @@ pub struct SplitConfig {
 }
 
 /// Visual style of the title frame / badge drawn on the poster intro.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum FrameStyle {
+    /// Plain text with a subtle shadow — no frame at all.
+    None,
+    #[default]
     GlassBox,
     NeonBorder,
     CinematicRibbon,
     PillBadge,
     CleanShadow,
+}
+
+/// Independent frame styles for the two poster text layers (bug #5:
+/// the title needs its own frame, decoupled from the part label).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PosterLayer {
+    Title,
+    PartLabel,
 }
 
 /// xfade transition between the 2-3s poster intro and the main content.
@@ -103,6 +115,20 @@ pub struct PosterSettings {
     /// xfade/acrossfade duration (0.3 – 1.0).
     pub transition_duration_sec: f64,
     pub frame_style: FrameStyle,
+    /// Frame style for the TITLE text layer specifically (bug #5) —
+    /// independent of `frame_style` which keeps styling the part label.
+    #[serde(default)]
+    pub title_frame_style: FrameStyle,
+    /// Normalized (0..1) CENTER position of the title text (bug #4).
+    #[serde(default)]
+    pub title_pos_x: f64,
+    #[serde(default = "default_title_pos_y")]
+    pub title_pos_y: f64,
+    /// Normalized (0..1) CENTER position of the part label (bug #4).
+    #[serde(default)]
+    pub part_pos_x: f64,
+    #[serde(default = "default_part_pos_y")]
+    pub part_pos_y: f64,
     /// Font file stem inside `assets/fonts` (resolved by the backend).
     pub font_file: String,
     /// Global title override; empty = use each video's own title.
@@ -128,6 +154,11 @@ impl Default for PosterSettings {
             transition: PosterTransition::Fade,
             transition_duration_sec: 0.5,
             frame_style: FrameStyle::GlassBox,
+            title_frame_style: FrameStyle::GlassBox,
+            title_pos_x: 0.5,
+            title_pos_y: default_title_pos_y(),
+            part_pos_x: 0.5,
+            part_pos_y: default_part_pos_y(),
             font_file: "Cinzel-Bold.ttf".into(),
             title_override: String::new(),
             part_label_prefix: "PART".into(),
@@ -138,6 +169,14 @@ impl Default for PosterSettings {
             accent_color: "818CF8".into(),
         }
     }
+}
+
+/// Vertical-composition defaults (center anchors, 9:16 720x1280 look).
+fn default_title_pos_y() -> f64 {
+    0.203
+}
+fn default_part_pos_y() -> f64 {
+    0.125
 }
 
 /// The 4 mandatory export presets.

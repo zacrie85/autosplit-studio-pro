@@ -3,8 +3,17 @@
 //! Pure module (no I/O): builds the FFmpeg filter fragment that turns one
 //! extracted frame into the 2-3 s poster intro, and computes how a video is
 //! split into parts.
+//!
+//! Text layout (bugs #3/#4/#5):
+//! * `fit_poster_text` shrinks/wraps the title so it can never overflow the
+//!   canvas on the 9:16 vertical composition;
+//! * every text layer (title, part label) has its own normalized position and
+//!   its own frame style, independently draggable in the UI;
+//! * text is passed to drawtext via `textfile=` (written by the queue manager
+//!   from the `{{*_TXT}}` sentinels), which removes the whole class of
+//!   text-escaping crashes (apostrophes, colons, %, CJK) and enables wrapping.
 
-use crate::sanitize::{escape_drawtext_text, escape_font_path, fmt_hex_color, fmt_secs};
+use crate::sanitize::{escape_font_path, fmt_hex_color, fmt_secs};
 use crate::types::{AspectMode, FrameStyle, SplitConfig, VideoJob};
 
 /// A planned output part: source [start, start+duration).
@@ -68,13 +77,115 @@ pub fn compute_frame_timestamp(part: &PartSpan, job: &VideoJob, auto: bool, fixe
     }
 }
 
+// ---------------------------------------------------------------------------
+// Text fitting (bug #3) — mirrored 1:1 in src/types.ts for the live preview
+// ---------------------------------------------------------------------------
+
+/// Estimated advance width of one char in em units (bold display fonts).
+/// MUST stay in sync with `charEmWidth` in src/types.ts.
+pub fn char_em_width(c: char) -> f64 {
+    if c.is_whitespace() {
+        0.32
+    } else if (c as u32) >= 0x2e80 {
+        1.02 // CJK / fullwidth
+    } else if c.is_ascii_uppercase() {
+        0.70
+    } else if c.is_ascii_digit() {
+        0.58
+    } else if c.is_ascii_lowercase() {
+        0.55
+    } else {
+        0.44 // punctuation & other
+    }
+}
+
+/// Estimated width of `s` in em units.
+pub fn text_em_width(s: &str) -> f64 {
+    s.chars().map(char_em_width).sum()
+}
+
+const EM_SAFETY: f64 = 1.10; // estimation error margin
+
+/// Greedy word-wrap into at most `max_lines` lines of width `max_w` at `fs`.
+/// Returns the lines plus whether any words had to be dropped (overflow).
+pub fn wrap_words(text: &str, max_w: f64, fs: f64, max_lines: usize) -> (Vec<String>, bool) {
+    let unit = |s: &str| text_em_width(s) * fs * EM_SAFETY;
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut dropped = false;
+    for word in text.split_whitespace() {
+        let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        if !cur.is_empty() && unit(&cand) > max_w {
+            if lines.len() + 1 >= max_lines {
+                dropped = true;
+                break;
+            }
+            lines.push(std::mem::take(&mut cur));
+            cur = word.to_string();
+        } else {
+            cur = cand;
+        }
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    (lines, dropped)
+}
+
+/// Result of fitting one text layer onto the canvas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FittedText {
+    /// 1 or 2 lines (already wrapped); lines render as separate centered
+    /// drawtext filters.
+    pub lines: Vec<String>,
+    pub font_size: u32,
+}
+
+/// Fit `text` inside `max_w` px: shrink from `base_fs` down to `min_fs`,
+/// then wrap into 2 lines, then truncate with an ellipsis. Pure & unit-tested;
+/// mirrored by the frontend preview.
+pub fn fit_poster_text(text: &str, max_w: f64, base_fs: f64, min_fs: f64) -> FittedText {
+    let text = text.trim();
+    let base_fs = base_fs.max(1.0);
+    let min_fs = min_fs.max(6.0);
+    if text.is_empty() {
+        return FittedText { lines: vec![String::new()], font_size: base_fs.round() as u32 };
+    }
+    // 1) single line, shrink to fit (floor: rounding up could overflow)
+    let fs_single = (max_w / (text_em_width(text) * EM_SAFETY).max(1e-6)).min(base_fs).floor();
+    if fs_single >= min_fs {
+        return FittedText { lines: vec![text.to_string()], font_size: fs_single as u32 };
+    }
+    // 2) wrap into 2 lines, shrink until BOTH lines fit without dropping words
+    for step in 0..=8usize {
+        let fs = min_fs + (base_fs - min_fs) * (1.0 - step as f64 / 8.0);
+        let (lines, dropped) = wrap_words(text, max_w, fs, 2);
+        if dropped || lines.len() > 2 {
+            continue;
+        }
+        let widest = lines.iter().map(|l| text_em_width(l) * EM_SAFETY).fold(0.0f64, f64::max);
+        let fs_fit = (max_w / widest.max(1e-6)).min(base_fs);
+        let (refit, refit_dropped) = wrap_words(text, max_w, fs_fit, 2);
+        if !refit_dropped && refit.len() <= 2 && fs_fit >= min_fs {
+            let fs_final = fs_fit.floor().max(min_fs.round());
+            return FittedText { lines: refit, font_size: fs_final as u32 };
+        }
+    }
+    // 3) truncate at min_fs across 2 lines with an ellipsis
+    let (mut lines, _dropped) = wrap_words(text, max_w, min_fs, 2);
+    if let Some(last) = lines.last_mut() {
+        last.push('…');
+    }
+    FittedText { lines, font_size: min_fs.round() as u32 }
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------
+
 pub struct PosterLayout {
     pub title_font_size: u32,
     pub part_font_size: u32,
-    pub title_x: &'static str,
-    pub title_y: &'static str,
-    pub part_x: &'static str,
-    pub part_y: &'static str,
 }
 
 fn clamp_u32(v: f64, lo: u32, hi: u32) -> u32 {
@@ -88,125 +199,235 @@ fn clamp_u32(v: f64, lo: u32, hi: u32) -> u32 {
     }
 }
 
-/// Text geometry depends on the canvas: vertical 9:16 puts the title block in
-/// the blurred upper zone; landscape uses a lower-third composition.
+/// Base (pre-fit) font sizes; the title/label then shrink-to-fit per canvas.
 pub fn poster_layout(dims: (u32, u32), vertical: bool) -> PosterLayout {
     let h = dims.1 as f64;
     if vertical {
         PosterLayout {
             title_font_size: clamp_u32(h * 0.032, 24, 110),
             part_font_size: clamp_u32(h * 0.018, 14, 56),
-            title_x: "(w-text_w)/2",
-            title_y: "0.185*h",
-            part_x: "(w-text_w)/2",
-            part_y: "0.115*h",
         }
     } else {
         PosterLayout {
             title_font_size: clamp_u32(h * 0.056, 22, 110),
             part_font_size: clamp_u32(h * 0.032, 14, 56),
-            title_x: "(w-text_w)/2",
-            title_y: "0.72*h-th",
-            part_x: "(w-text_w)/2",
-            part_y: "0.60*h-th",
         }
     }
 }
 
-fn drawtext(
+/// Minimum font size floor per canvas height (keeps tiny canvases readable).
+pub fn min_font_size(h: u32, title: bool) -> u32 {
+    let v = h as f64 * if title { 0.018 } else { 0.014 };
+    let floor = if title { 14.0 } else { 11.0 };
+    clamp_u32(v, floor as u32, 40)
+}
+
+/// Max text width fraction of the canvas per layer.
+pub fn max_width_frac(title: bool) -> f64 {
+    if title {
+        0.88
+    } else {
+        0.62
+    }
+}
+
+pub fn clamp_pos(v: f64) -> f64 {
+    v.clamp(0.02, 0.98)
+}
+
+// ---------------------------------------------------------------------------
+// drawtext emission
+// ---------------------------------------------------------------------------
+
+/// Sentinel tokens replaced by the queue manager with real textfile paths.
+pub const TITLE_TXT_TOKEN: &str = "{{TITLE_TXT}}";
+pub const TITLE2_TXT_TOKEN: &str = "{{TITLE2_TXT}}";
+pub const PART_TXT_TOKEN: &str = "{{PART_TXT}}";
+pub const PART2_TXT_TOKEN: &str = "{{PART2_TXT}}";
+
+/// One text layer on the poster.
+pub struct TextLayer {
+    /// 1 or 2 lines; each renders as its own centered drawtext.
+    pub lines: Vec<String>,
+    pub font_size: u32,
+    /// 0xRRGGBB (pre-formatted).
+    pub color: String,
+    pub pos_x: f64,
+    pub pos_y: f64,
+    pub style: FrameStyle,
+}
+
+fn drawtext_layer(
     fontfile_escaped: &str,
-    text_escaped: &str,
-    color_0x: &str,
-    font_size: u32,
-    x: &str,
-    y: &str,
+    textfile_token: &str,
+    color: &str,
+    fs: u32,
+    x_expr: &str,
+    y_expr: &str,
     extra: &str,
 ) -> String {
     format!(
-        "drawtext=fontfile='{f}':text='{t}':fontcolor={c}:fontsize={fs}:x='{x}':y='{y}'{extra}",
+        "drawtext=fontfile='{f}':textfile='{t}':fontcolor={c}:fontsize={fs}:x='{x}':y='{y}'{extra}",
         f = fontfile_escaped,
-        t = text_escaped,
-        c = color_0x,
-        fs = font_size,
-        x = x,
-        y = y,
+        t = textfile_token,
+        c = color,
+        fs = fs,
+        x = x_expr,
+        y = y_expr,
         extra = extra,
     )
 }
 
-/// Drawtext/drawbox fragments for the selected frame style.
-/// `dims` + `vertical` are needed by `CinematicRibbon` to place its bands.
-pub fn style_filters(
-    style: FrameStyle,
+/// Center-anchored x/y expressions for one line of a layer.
+/// `line_idx`/`line_count` offset multi-line titles vertically.
+fn line_pos_exprs(layer: &TextLayer, dims: (u32, u32), line_idx: usize, line_count: usize) -> (String, String) {
+    let (_w, h) = dims;
+    let line_h = layer.font_size as f64 * 1.32;
+    let offset_lines = line_idx as f64 - (line_count as f64 - 1.0) / 2.0;
+    let y = clamp_pos(layer.pos_y) + offset_lines * line_h / h as f64;
+    let x = format!("{:.4}*w-text_w/2", clamp_pos(layer.pos_x));
+    let y = format!("{:.4}*h-text_h/2", clamp_pos(y));
+    (x, y)
+}
+
+/// drawtext/drawbox fragments for ONE text layer with its own frame style.
+/// Mirrors the canvas preview per style (see drawPoster in CenterCanvas.tsx).
+pub fn layer_filters(
+    layer: &TextLayer,
+    is_title: bool,
     fontfile_escaped: &str,
-    title_escaped: &str,
-    part_label_escaped: &str,
-    title_color: &str,
-    accent_color: &str,
     dims: (u32, u32),
     vertical: bool,
+    title_color_fallback: &str,
 ) -> Vec<String> {
-    let layout = poster_layout(dims, vertical);
-    let title_c = fmt_hex_color(title_color, "FFFFFF");
-    let accent_c = fmt_hex_color(accent_color, "818CF8");
-    let tf = layout.title_font_size;
-    let pf = layout.part_font_size;
-    let (tx, ty, px, py) =
-        (layout.title_x, layout.title_y, layout.part_x, layout.part_y);
+    let fs = layer.font_size;
+    let (w, h) = dims;
+    let tokens: [&str; 2] = if is_title {
+        [TITLE_TXT_TOKEN, TITLE2_TXT_TOKEN]
+    } else {
+        [PART_TXT_TOKEN, PART2_TXT_TOKEN]
+    };
+    let mut out: Vec<String> = Vec::new();
 
-    match style {
-        FrameStyle::GlassBox => vec![
-            drawtext(fontfile_escaped, part_label_escaped, &accent_c, pf, px, py,
-                ":box=1:boxcolor=black@0.42:boxborderw=12:borderw=1:bordercolor=white@0.40"),
-            drawtext(fontfile_escaped, title_escaped, &title_c, tf, tx, ty,
-                ":box=1:boxcolor=white@0.16:boxborderw=22:borderw=1:bordercolor=white@0.30"),
-        ],
-        FrameStyle::NeonBorder => vec![
-            // soft glow pass under a crisp neon-outlined title
-            drawtext(fontfile_escaped, title_escaped, &accent_c, tf, tx, ty,
-                ":borderw=10:bordercolor=0x818CF8@0.28"),
-            drawtext(fontfile_escaped, title_escaped, &title_c, tf, tx, ty,
-                ":borderw=2:bordercolor=0x818CF8"),
-            drawtext(fontfile_escaped, part_label_escaped, &title_c, pf, px, py,
-                ":box=1:boxcolor=black@0.55:borderw=2:bordercolor=0x818CF8"),
-        ],
-        FrameStyle::CinematicRibbon => {
-            // horizontal band(s) behind the text — "ribbon" look
-            let h = dims.1 as f64;
-            let (band_y, band_h) = if vertical {
-                (h * 0.085, h * 0.215)
-            } else {
-                (h * 0.55, h * 0.26)
-            };
-            vec![
-                format!(
-                    "drawbox=x=0:y={}:w=iw:h={}:color=black@0.72:t=fill",
-                    band_y.round() as u32, band_h.round() as u32
-                ),
-                format!(
-                    "drawbox=x=0:y={}:w=iw:h={}:color={}@0.65:t=2",
-                    band_y.round() as u32, band_h.round() as u32, accent_c
-                ),
-                drawtext(fontfile_escaped, part_label_escaped, &accent_c, pf, px, py,
-                    ":box=1:boxcolor=black@0.55:boxborderw=10"),
-                drawtext(fontfile_escaped, title_escaped, &title_c, tf, tx, ty,
-                    ":shadowcolor=black@0.6:shadowx=1:shadowy=1"),
-            ]
+    // shadow extra shared by several styles
+    let shadow = |dx: u32, dy: u32, alpha: &str| {
+        format!(":shadowcolor=black@{a}:shadowx={dx}:shadowy={dy}", a = alpha, dx = dx, dy = dy)
+    };
+
+    match layer.style {
+        FrameStyle::None => {
+            for (i, _line) in layer.lines.iter().enumerate() {
+                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
+                out.push(drawtext_layer(
+                    fontfile_escaped,
+                    tokens[i.min(1)],
+                    &layer.color,
+                    fs,
+                    &x,
+                    &y,
+                    &shadow(if is_title { 3 } else { 2 }, if is_title { 3 } else { 2 }, "0.65"),
+                ));
+            }
         }
-        FrameStyle::PillBadge => vec![
-            drawtext(fontfile_escaped, part_label_escaped, "0x0B0B0F", pf, px, py,
-                ":box=1:boxcolor=0x818CF8:boxborderw=16"),
-            drawtext(fontfile_escaped, title_escaped, &title_c, tf, tx, ty,
-                ":shadowcolor=black@0.60:shadowx=0:shadowy=5"),
-        ],
-        FrameStyle::CleanShadow => vec![
-            drawtext(fontfile_escaped, part_label_escaped, &accent_c, pf, px, py,
-                ":shadowcolor=black@0.80:shadowx=2:shadowy=2"),
-            drawtext(fontfile_escaped, title_escaped, &title_c, tf, tx, ty,
-                ":shadowcolor=black@0.85:shadowx=4:shadowy=4"),
-        ],
+        FrameStyle::GlassBox => {
+            for (i, _line) in layer.lines.iter().enumerate() {
+                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
+                let extra = if is_title {
+                    format!(
+                        ":box=1:boxcolor=white@0.16:boxborderw={bw}:borderw=1:bordercolor=white@0.30",
+                        bw = (fs as f64 * 0.55).round()
+                    )
+                } else {
+                    ":box=1:boxcolor=black@0.42:boxborderw=12:borderw=1:bordercolor=white@0.40".to_string()
+                };
+                out.push(drawtext_layer(fontfile_escaped, tokens[i.min(1)], &layer.color, fs, &x, &y, &extra));
+            }
+        }
+        FrameStyle::NeonBorder => {
+            // soft glow pass under a crisp neon-outlined text
+            for (i, _line) in layer.lines.iter().enumerate() {
+                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
+                out.push(drawtext_layer(
+                    fontfile_escaped,
+                    tokens[i.min(1)],
+                    title_color_fallback,
+                    fs,
+                    &x,
+                    &y,
+                    ":borderw=10:bordercolor=0x818CF8@0.28",
+                ));
+            }
+            for (i, _line) in layer.lines.iter().enumerate() {
+                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
+                out.push(drawtext_layer(
+                    fontfile_escaped,
+                    tokens[i.min(1)],
+                    &layer.color,
+                    fs,
+                    &x,
+                    &y,
+                    ":borderw=2:bordercolor=0x818CF8",
+                ));
+            }
+        }
+        FrameStyle::CinematicRibbon => {
+            if is_title {
+                // horizontal band(s) behind the TITLE block — follow its position
+                let band_h = if vertical { h as f64 * 0.215 } else { h as f64 * 0.26 };
+                let band_y = ((clamp_pos(layer.pos_y) * h as f64) - band_h / 2.0).max(0.0).round() as u32;
+                out.push(format!(
+                    "drawbox=x=0:y={by}:w=iw:h={bh}:color=black@0.72:t=fill",
+                    by = band_y,
+                    bh = band_h.round() as u32
+                ));
+                out.push(format!(
+                    "drawbox=x=0:y={by}:w=iw:h={bh}:color={ac}@0.65:t=2",
+                    by = band_y,
+                    bh = band_h.round() as u32,
+                    ac = title_color_fallback
+                ));
+            }
+            for (i, _line) in layer.lines.iter().enumerate() {
+                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
+                let extra = if is_title {
+                    shadow(1, 1, "0.6")
+                } else {
+                    ":box=1:boxcolor=black@0.55:boxborderw=10".to_string()
+                };
+                out.push(drawtext_layer(fontfile_escaped, tokens[i.min(1)], &layer.color, fs, &x, &y, &extra));
+            }
+        }
+        FrameStyle::PillBadge => {
+            // solid accent pill with dark text
+            for (i, _line) in layer.lines.iter().enumerate() {
+                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
+                let extra = format!(":box=1:boxcolor=0x818CF8:boxborderw={bw}", bw = (fs as f64 * 0.42).round().max(8.0));
+                out.push(drawtext_layer(
+                    fontfile_escaped,
+                    tokens[i.min(1)],
+                    "0x0B0B0F",
+                    fs,
+                    &x,
+                    &y,
+                    &extra,
+                ));
+            }
+        }
+        FrameStyle::CleanShadow => {
+            for (i, _line) in layer.lines.iter().enumerate() {
+                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
+                let extra = if is_title { shadow(4, 4, "0.85") } else { shadow(2, 2, "0.80") };
+                out.push(drawtext_layer(fontfile_escaped, tokens[i.min(1)], &layer.color, fs, &x, &y, &extra));
+            }
+        }
     }
+    let _ = (w, vertical);
+    out
 }
+
+// ---------------------------------------------------------------------------
+// Poster chain
+// ---------------------------------------------------------------------------
 
 /// Parameters for the poster video chain.
 pub struct PosterChainParams<'a> {
@@ -217,11 +438,11 @@ pub struct PosterChainParams<'a> {
     pub ken_burns: bool,
     pub vertical: bool,
     pub font_path: &'a str,
-    pub title: &'a str,
-    pub part_label: &'a str,
-    pub title_color: &'a str,
+    /// Title layer (lines pre-fitted by `fit_poster_text`).
+    pub title: TextLayer,
+    /// Part label layer.
+    pub part: TextLayer,
     pub accent_color: &'a str,
-    pub frame_style: FrameStyle,
     pub out_label: &'a str,
 }
 
@@ -264,18 +485,10 @@ pub fn build_poster_video_chain(p: &PosterChainParams) -> String {
         fps = p.fps
     );
     let font = escape_font_path(p.font_path);
-    let title = escape_drawtext_text(p.title);
-    let label = escape_drawtext_text(p.part_label);
-    let mut filters = style_filters(
-        p.frame_style,
-        &font,
-        &title,
-        &label,
-        p.title_color,
-        p.accent_color,
-        p.dims,
-        p.vertical,
-    );
+    let accent_c = fmt_hex_color(p.accent_color, "818CF8");
+    let mut filters: Vec<String> = Vec::new();
+    filters.extend(layer_filters(&p.title, true, &font, p.dims, p.vertical, &accent_c));
+    filters.extend(layer_filters(&p.part, false, &font, p.dims, p.vertical, &accent_c));
     filters.push("format=yuv420p".to_string());
     filters.push("setsar=1".to_string());
     filters.push("settb=AVTB".to_string());
@@ -346,8 +559,19 @@ mod tests {
         assert!((parts[1].duration_sec - 25.0).abs() < 1e-9);
     }
 
+    fn layer(fs: u32, style: FrameStyle) -> TextLayer {
+        TextLayer {
+            lines: vec!["Judul".into()],
+            font_size: fs,
+            color: "0xFFFFFF".into(),
+            pos_x: 0.5,
+            pos_y: 0.2,
+            style,
+        }
+    }
+
     #[test]
-    fn poster_chain_has_zoom_and_escaped_text() {
+    fn poster_chain_has_zoom_and_textfiles() {
         let p = PosterChainParams {
             input_index: 1,
             dims: (720, 1280),
@@ -356,25 +580,25 @@ mod tests {
             ken_burns: true,
             vertical: true,
             font_path: "C:\\fonts\\Cinzel Bold.ttf",
-            title: "Judul: Enak",
-            part_label: "PART 01",
-            title_color: "#FFFFFF",
+            title: layer(41, FrameStyle::GlassBox),
+            part: layer(23, FrameStyle::GlassBox),
             accent_color: "#818CF8",
-            frame_style: FrameStyle::GlassBox,
             out_label: "pv",
         };
         let chain = build_poster_video_chain(&p);
         assert!(chain.starts_with("[1:v]"));
         assert!(chain.contains("zoompan="));
         assert!(chain.contains("C\\:/fonts/Cinzel Bold.ttf"));
-        assert!(chain.contains("Judul\\: Enak"));
+        assert!(chain.contains(&format!("textfile='{TITLE_TXT_TOKEN}'")), "title via textfile");
+        assert!(chain.contains(&format!("textfile='{PART_TXT_TOKEN}'")), "part via textfile");
+        assert!(chain.contains("0.5000*w-text_w/2"), "center-anchored x");
         assert!(chain.contains("force_original_aspect_ratio=increase"));
         assert!(chain.ends_with("[pv]"));
     }
 
     #[test]
     fn all_styles_render() {
-        for style in [FrameStyle::GlassBox, FrameStyle::NeonBorder, FrameStyle::CinematicRibbon, FrameStyle::PillBadge, FrameStyle::CleanShadow] {
+        for style in [FrameStyle::None, FrameStyle::GlassBox, FrameStyle::NeonBorder, FrameStyle::CinematicRibbon, FrameStyle::PillBadge, FrameStyle::CleanShadow] {
             let p = PosterChainParams {
                 input_index: 0,
                 dims: (1280, 720),
@@ -383,15 +607,89 @@ mod tests {
                 ken_burns: false,
                 vertical: false,
                 font_path: "/fonts/x.ttf",
-                title: "T",
-                part_label: "PART 1",
-                title_color: "#FFFFFF",
+                title: layer(40, style),
+                part: layer(23, style),
                 accent_color: "#34D399",
-                frame_style: style,
                 out_label: "pv",
             };
             let chain = build_poster_video_chain(&p);
             assert!(chain.contains("drawtext="), "{:?} missing drawtext", style);
         }
+    }
+
+    #[test]
+    fn two_line_title_emits_two_textfiles() {
+        let mut t = layer(40, FrameStyle::NeonBorder);
+        t.lines = vec!["BARIS SATU".into(), "BARIS DUA".into()];
+        let p = PosterChainParams {
+            input_index: 0,
+            dims: (720, 1280),
+            fps: 30,
+            poster_duration: 2.5,
+            ken_burns: false,
+            vertical: true,
+            font_path: "f.ttf",
+            title: t,
+            part: layer(20, FrameStyle::None),
+            accent_color: "#818CF8",
+            out_label: "pv",
+        };
+        let chain = build_poster_video_chain(&p);
+        assert!(chain.contains(TITLE_TXT_TOKEN), "line 1 token");
+        assert!(chain.contains(TITLE2_TXT_TOKEN), "line 2 token");
+        // the two title lines sit at different y
+        let n = chain.matches(TITLE_TXT_TOKEN).count() + chain.matches(TITLE2_TXT_TOKEN).count();
+        assert!(n >= 4, "glow+main passes per line for glassbox? got {n}");
+    }
+
+    #[test]
+    fn fit_shrinks_long_title_on_vertical() {
+        // 720px canvas: a very long title must shrink well below the base size
+        let long = "AJENG FEBRIA HELIKOPTER TURUN KE PADANG IDOL IDOL OFFICIAL MV AMBYAR EVERYWHERE";
+        let base = 41.0;
+        let f = fit_poster_text(long, 720.0 * 0.88, base, 18.0);
+        assert!(f.font_size < base as u32, "must shrink: {}", f.font_size);
+        for l in &f.lines {
+            let est = text_em_width(l) * f.font_size as f64 * EM_SAFETY;
+            assert!(est <= 720.0 * 0.88 + 1e-6, "line '{l}' est {est:.0}px overflows");
+        }
+    }
+
+    #[test]
+    fn fit_wraps_into_two_lines_when_needed() {
+        let long = "Tutorial Membuat Konten Video Sinematik Dengan Kamera HP Untuk Pemula Sampai Mahir";
+        let f = fit_poster_text(long, 400.0, 40.0, 16.0);
+        assert!(f.lines.len() >= 2, "should wrap: {:?}", f.lines);
+        assert!(f.lines.len() <= 2, "max 2 lines: {:?}", f.lines);
+    }
+
+    #[test]
+    fn fit_truncates_impossible_titles() {
+        let long = "a ".repeat(200).trim().to_string();
+        let f = fit_poster_text(&long, 300.0, 40.0, 14.0);
+        assert_eq!(f.font_size, 14);
+        let joined = f.lines.join(" ");
+        assert!(joined.ends_with('…'), "truncated: {joined}");
+        for l in &f.lines {
+            let est = text_em_width(l) * f.font_size as f64 * EM_SAFETY;
+            assert!(est <= 300.0 + 1e-6, "truncated line still overflows: {est:.0}");
+        }
+    }
+
+    #[test]
+    fn fit_short_title_untouched() {
+        let f = fit_poster_text("PART 01", 800.0, 23.0, 11.0);
+        assert_eq!(f.font_size, 23);
+        assert_eq!(f.lines, vec!["PART 01"]);
+    }
+
+    #[test]
+    fn ribbon_band_follows_title_position() {
+        let mut t = layer(40, FrameStyle::CinematicRibbon);
+        t.pos_y = 0.5;
+        let f = layer_filters(&t, true, "f.ttf", (720, 1280), true, "0x818CF8");
+        let band = f.iter().find(|s| s.contains("drawbox")).expect("band exists");
+        // band top = 0.5*1280 - (1280*0.215)/2 = 640 - 137.6 = 502
+        assert!(band.contains("y=502"), "band follows title: {band}");
     }
 }

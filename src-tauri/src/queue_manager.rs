@@ -24,7 +24,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::ffmpeg_builder::{build_extract_frame_args, build_part_render_args, compute_target_dims, plan_part};
-use crate::poster_generator::PartSpan;
+use crate::poster_generator::{PartSpan, PART2_TXT_TOKEN, PART_TXT_TOKEN, TITLE2_TXT_TOKEN, TITLE_TXT_TOKEN};
 use crate::presets::get_preset;
 use crate::sanitize::sanitize_filename;
 use crate::sidecar::EnvCache;
@@ -96,6 +96,43 @@ pub async fn start_queue(
         .ok_or("FFprobe tidak ditemukan — jalankan scripts/setup-sidecars.ps1.")?;
     let hw = state.env.hw_encoder(&ffmpeg);
 
+    // ---- Filter work dir (bug #1 root fix): the filter graph must NEVER
+    // contain absolute user paths (spaces/apostrophes/`C:` break the ffmpeg
+    // filter parser even when quoted). Instead we copy the font and write the
+    // text layers into a short-lived work folder and run ffmpeg with
+    // `current_dir(work)` — the graph only references short relative names.
+    let font_abs = resolve_font_path(&app, &settings.poster.font_file);
+    let work_dir = std::env::temp_dir().join(format!("autosplit-work-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&work_dir).map_err(|e| format!("gagal membuat folder kerja render: {e}"))?;
+    let mut font_rel = String::new();
+    if !font_abs.trim().is_empty() {
+        let dst = work_dir.join("font.ttf");
+        match std::fs::copy(&font_abs, &dst) {
+            Ok(_) => font_rel = "font.ttf".into(),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&work_dir);
+                return Err(format!("gagal menyalin font render ({}): {e}", font_abs));
+            }
+        }
+    }
+    if settings.poster.enabled && font_rel.is_empty() {
+        let _ = std::fs::remove_dir_all(&work_dir);
+        return Err(
+            "Font poster intro tidak ditemukan — folder assets/fonts kosong dan font sistem tidak tersedia.".into(),
+        );
+    }
+    // Pre-flight self-test: a tiny REAL encode with the SAME font/drawtext/
+    // encoder setup. Windows-specific breakage fails HERE with a clear message
+    // instead of silently producing no output files.
+    let pf = pre_flight_render(
+        &ffmpeg,
+        if settings.poster.enabled { Some(work_dir.as_path()) } else { None },
+    );
+    if let Err(e) = pf {
+        let _ = std::fs::remove_dir_all(&work_dir);
+        return Err(format!("Self-test render gagal — {e}"));
+    }
+
     let cancelled = Arc::new(AtomicBool::new(false));
     let children: Arc<AsyncMutex<Vec<(String, Arc<AsyncMutex<Child>>)> > > =
         Arc::new(AsyncMutex::new(Vec::new()));
@@ -128,6 +165,8 @@ pub async fn start_queue(
         videos,
         cancelled.clone(),
         children.clone(),
+        work_dir.clone(),
+        font_rel.clone(),
     ));
 
     // Free the queue slot when the engine finishes (normal end or panic-free exit).
@@ -228,6 +267,8 @@ async fn run_queue(
     videos: Vec<VideoJob>,
     cancelled: Arc<AtomicBool>,
     children: Arc<AsyncMutex<Vec<(String, Arc<AsyncMutex<Child>>)>>>,
+    work_dir: PathBuf,
+    font_rel: String,
 ) {
     let root = PathBuf::from(settings.output_folder.trim());
     let video_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_VIDEOS));
@@ -257,6 +298,8 @@ async fn run_queue(
             cancelled.clone(),
             children.clone(),
             last_emit.clone(),
+            work_dir.clone(),
+            font_rel.clone(),
             permit,
         )));
     }
@@ -264,6 +307,9 @@ async fn run_queue(
     for h in video_handles {
         let _ = h.await;
     }
+
+    // clean up the filter work dir (font copy + leftover textfiles)
+    let _ = std::fs::remove_dir_all(&work_dir);
 
     if cancelled.load(Ordering::SeqCst) {
         app.emit(
@@ -315,6 +361,8 @@ async fn render_video(
     cancelled: Arc<AtomicBool>,
     children: Arc<AsyncMutex<Vec<(String, Arc<AsyncMutex<Child>>)>>>,
     last_emit: Arc<Mutex<HashMap<String, Instant>>>,
+    work_dir: PathBuf,
+    font_rel: String,
     _permit: tokio::sync::OwnedSemaphorePermit,
 ) {
     let fps = if job.fps > 1.0 && job.fps < 200.0 {
@@ -371,8 +419,6 @@ async fn render_video(
     )
     .ok();
 
-    let font_path = resolve_font_path(&app, &settings.poster.font_file);
-
     let mut handles = Vec::new();
     for span in &spans {
         let Ok(permit) = part_sem.clone().acquire_owned().await else { break };
@@ -389,7 +435,8 @@ async fn render_video(
             *span,
             dims2,
             fps,
-            font_path.clone(),
+            work_dir.clone(),
+            font_rel.clone(),
             output_dir.clone(),
             aggregate.clone(),
             cancelled.clone(),
@@ -432,7 +479,8 @@ async fn render_part(
     span: PartSpan,
     dims: (u32, u32),
     fps: u32,
-    font_path: String,
+    work_dir: PathBuf,
+    font_rel: String,
     output_dir: PathBuf,
     aggregate: Arc<Aggregate>,
     cancelled: Arc<AtomicBool>,
@@ -483,6 +531,64 @@ async fn render_part(
         &uuid::Uuid::new_v4().to_string()[..8]
     ));
 
+    // ---------- text layers via `textfile=` (bugs #1/#3/#5) ----------
+    // Written into the filter work dir with SHORT relative names; ffmpeg runs
+    // with cwd=work_dir so the filter graph never sees absolute user paths
+    // (spaces/apostrophes/`C:` cannot break the filter parser anymore).
+    let uid8 = uuid::Uuid::new_v4().to_string()[..8].to_string();
+    let title1_name = format!("t1-{part_index}-{uid8}.txt");
+    let title2_name = format!("t2-{part_index}-{uid8}.txt");
+    let part1_name = format!("p1-{part_index}-{uid8}.txt");
+    let part2_name = format!("p2-{part_index}-{uid8}.txt");
+    let title1_path = work_dir.join(&title1_name);
+    let title2_path = work_dir.join(&title2_name);
+    let part1_path = work_dir.join(&part1_name);
+    let part2_path = work_dir.join(&part2_name);
+    let mut text_files: Vec<PathBuf> = Vec::new();
+    let mut text_error: Option<String> = None;
+    if settings.poster.enabled {
+        let write = |p: &Path, content: &str| -> Result<(), String> {
+            std::fs::write(p, content).map_err(|e| format!("gagal menulis file teks {}: {e}", p.display()))
+        };
+        let mut steps: Vec<(&Path, &str)> = vec![
+            (title1_path.as_path(), plan.title_lines.first().map(String::as_str).unwrap_or("")),
+            (part1_path.as_path(), plan.part_lines.first().map(String::as_str).unwrap_or("")),
+        ];
+        if plan.title_lines.len() > 1 {
+            steps.push((title2_path.as_path(), plan.title_lines[1].as_str()));
+        }
+        if plan.part_lines.len() > 1 {
+            steps.push((part2_path.as_path(), plan.part_lines[1].as_str()));
+        }
+        for (p, content) in steps {
+            if let Err(e) = write(p, content) {
+                text_error = Some(e);
+                break;
+            }
+            text_files.push(p.to_path_buf());
+        }
+    }
+    if let Some(e) = text_error {
+        cleanup_partial(&PathBuf::new(), &frame_png, None, &text_files);
+        aggregate.part_failed(&job);
+        app.emit(
+            QUEUE_EVENT,
+            QueueEvent::new(
+                "part-error",
+                Some(&job),
+                video_index,
+                part_index,
+                part_count,
+                1.0,
+                aggregate.overall(),
+                &e,
+                &final_path.display().to_string(),
+            ),
+        )
+        .ok();
+        return;
+    }
+
     // ---------- 1. extract poster frame ----------
     if settings.poster.enabled {
         let ext_args =
@@ -501,12 +607,13 @@ async fn render_part(
             part_index,
             part_count,
             &aggregate,
+            &work_dir,
             0.0..0.10,
         )
         .await
         {
             let cancelled_now = cancelled.load(Ordering::SeqCst);
-            cleanup_partial(&tmp_path, &frame_png, None);
+            cleanup_partial(&tmp_path, &frame_png, None, &text_files);
             aggregate.part_failed(&job);
             app.emit(
                 QUEUE_EVENT,
@@ -555,13 +662,37 @@ async fn render_part(
             tmp_path.to_string_lossy().as_ref(),
             &plan,
             &settings,
-            &font_path,
+            &font_rel,
             job.has_audio,
             fps,
             hw_encoder.as_deref(),
             pass,
             if two_pass { Some(passlog_str.as_str()) } else { None },
         );
+        // swap textfile sentinels for the SHORT relative work-dir names
+        // (ffmpeg runs with cwd=work_dir — no absolute paths in the graph)
+        let args: Vec<String> = if settings.poster.enabled {
+            args.into_iter()
+                .map(|a| {
+                    let mut s = a;
+                    if s.contains(TITLE_TXT_TOKEN) {
+                        s = s.replace(TITLE_TXT_TOKEN, &title1_name);
+                    }
+                    if title2_path.exists() && s.contains(TITLE2_TXT_TOKEN) {
+                        s = s.replace(TITLE2_TXT_TOKEN, &title2_name);
+                    }
+                    if s.contains(PART_TXT_TOKEN) {
+                        s = s.replace(PART_TXT_TOKEN, &part1_name);
+                    }
+                    if part2_path.exists() && s.contains(PART2_TXT_TOKEN) {
+                        s = s.replace(PART2_TXT_TOKEN, &part2_name);
+                    }
+                    s
+                })
+                .collect()
+        } else {
+            args
+        };
         if let Err(e) = run_tracked(
             &ffmpeg,
             &args,
@@ -576,6 +707,7 @@ async fn render_part(
             part_index,
             part_count,
             &aggregate,
+            &work_dir,
             progress_range(pass),
         )
         .await
@@ -587,7 +719,7 @@ async fn render_part(
 
     // ---------- 3. finalize ----------
     if let Some(err) = render_error {
-        cleanup_partial(&tmp_path, &frame_png, Some(&passlogfile_prefix));
+        cleanup_partial(&tmp_path, &frame_png, Some(&passlogfile_prefix), &text_files);
         aggregate.part_failed(&job);
         app.emit(
             QUEUE_EVENT,
@@ -614,7 +746,7 @@ async fn render_part(
             .map(|_| std::fs::remove_file(&tmp_path))
             .is_ok(),
     };
-    cleanup_partial(&PathBuf::new(), &frame_png, Some(&passlogfile_prefix));
+    cleanup_partial(&PathBuf::new(), &frame_png, Some(&passlogfile_prefix), &text_files);
     if renamed {
         aggregate.part_done(&job);
         app.emit(
@@ -633,7 +765,7 @@ async fn render_part(
         )
         .ok();
     } else {
-        cleanup_partial(&tmp_path, &frame_png, Some(&passlogfile_prefix));
+        cleanup_partial(&tmp_path, &frame_png, Some(&passlogfile_prefix), &text_files);
         aggregate.part_failed(&job);
         app.emit(
             QUEUE_EVENT,
@@ -672,6 +804,7 @@ async fn run_tracked(
     part_index: usize,
     part_count: usize,
     aggregate: &Arc<Aggregate>,
+    work_dir: &Path,
     progress: std::ops::Range<f64>,
 ) -> Result<(), String> {
     use std::process::Stdio;
@@ -682,6 +815,7 @@ async fn run_tracked(
 
     let mut cmd = Command::new(ffmpeg);
     cmd.args(args)
+        .current_dir(work_dir) // short relative names inside the filter graph
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -832,12 +966,17 @@ async fn run_tracked(
     }
 }
 
-fn cleanup_partial(tmp_out: &Path, frame_png: &Path, passlog_prefix: Option<&Path>) {
+fn cleanup_partial(tmp_out: &Path, frame_png: &Path, passlog_prefix: Option<&Path>, text_files: &[PathBuf]) {
     if !tmp_out.as_os_str().is_empty() && tmp_out.exists() {
         let _ = std::fs::remove_file(tmp_out);
     }
     if frame_png.exists() {
         let _ = std::fs::remove_file(frame_png);
+    }
+    for f in text_files {
+        if f.exists() {
+            let _ = std::fs::remove_file(f);
+        }
     }
     if let Some(prefix) = passlog_prefix {
         if let Some(parent) = prefix.parent() {
@@ -955,14 +1094,20 @@ impl Aggregate {
 // Misc helpers
 // ---------------------------------------------------------------------------
 
-/// Resolve the selected font file. Looks inside the bundled resources first
-/// (`assets/fonts`), then next to the exe, then the config dir.
+/// Resolve the selected font file with a resilient fallback chain (bug #1):
+/// 1. the chosen font in every plausible dir (resource, config, exe, cwd),
+/// 2. ANY font bundled in the resource `assets/fonts` dir,
+/// 3. common system fonts (Windows first, then Linux),
+/// 4. last resort: the bare name — the pre-flight self-test then fails with
+///    a clear error instead of every part silently erroring.
 pub fn resolve_font_path(app: &AppHandle, font_file: &str) -> String {
     if font_file.trim().is_empty() {
         return String::new();
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut res_fonts_dir: Option<PathBuf> = None;
     if let Ok(res) = app.path().resolve("assets/fonts", tauri::path::BaseDirectory::Resource) {
+        res_fonts_dir = Some(res.clone());
         candidates.push(res.join(font_file));
     }
     if let Ok(cfg) = app.path().resolve("fonts", tauri::path::BaseDirectory::AppConfig) {
@@ -970,6 +1115,7 @@ pub fn resolve_font_path(app: &AppHandle, font_file: &str) -> String {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("assets").join("fonts").join(font_file));
             candidates.push(dir.join("fonts").join(font_file));
         }
     }
@@ -984,6 +1130,103 @@ pub fn resolve_font_path(app: &AppHandle, font_file: &str) -> String {
             return c.to_string_lossy().to_string();
         }
     }
+    // fallback 2: any bundled font in the resource dir
+    if let Some(dir) = res_fonts_dir {
+        if let Some(f) = first_font_in_dir(&dir) {
+            return f;
+        }
+    }
+    // fallback 3: system fonts
+    let sys_dirs = ["C:/Windows/Fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts"];
+    let sys_fonts = [
+        "arialbd.ttf", "arial.ttf", "segoeui.ttf", "calibrib.ttf", "calibri.ttf", "tahoma.ttf",
+        "DejaVuSans-Bold.ttf", "DejaVuSans.ttf",
+    ];
+    for d in sys_dirs {
+        for f in sys_fonts {
+            let p = PathBuf::from(d).join(f);
+            if p.is_file() {
+                return p.to_string_lossy().to_string();
+            }
+        }
+    }
     // last resort: return the bare name; ffmpeg will fail and the error is surfaced
     font_file.to_string()
+}
+
+/// First .ttf/.otf file in a directory (stable-ish order: sorted by name).
+fn first_font_in_dir(dir: &Path) -> Option<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let ext = p.extension()?.to_string_lossy().to_lowercase();
+            (ext == "ttf" || ext == "otf").then(|| p.to_string_lossy().to_string())
+        })
+        .collect();
+    names.sort();
+    names.into_iter().next()
+}
+
+/// Minimal REAL ffmpeg encode used as a pre-flight self-test (bug #1):
+/// validates the binary, libx264 and — when the poster intro is enabled —
+/// the drawtext filter with the copied work-dir font (`font.ttf` relative to
+/// the work dir cwd, exactly like the real render). Returns the last stderr
+/// line on failure so the UI can show the precise cause.
+fn pre_flight_render(ffmpeg: &Path, work_dir: Option<&Path>) -> Result<(), String> {
+    use std::process::Stdio;
+
+    let tmp = std::env::temp_dir().join(format!("asp_selftest_{}.mp4", uuid::Uuid::new_v4()));
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-y".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        "nullsrc=s=320x180:d=1:r=25".into(),
+    ];
+    if let Some(work) = work_dir {
+        // drawtext exactly like the render pipeline: relative font + textfile
+        let txt = work.join("selftest.txt");
+        std::fs::write(&txt, "AutoSplit Self Test")
+            .map_err(|e| format!("gagal menulis file selftest: {e}"))?;
+        args.push("-vf".into());
+        args.push(
+            "drawtext=fontfile=font.ttf:textfile=selftest.txt:fontcolor=white:fontsize=24:x=10:y=10"
+                .into(),
+        );
+    }
+    args.extend([
+        "-frames:v".into(),
+        "25".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "ultrafast".into(),
+    ]);
+    args.push(tmp.to_string_lossy().to_string());
+
+    let mut cmd = std::process::Command::new(ffmpeg);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    if let Some(work) = work_dir {
+        cmd.current_dir(work);
+    }
+    {
+        let _ = crate::sidecar::hide_console(&mut cmd);
+    }
+    let out = cmd.output().map_err(|e| format!("ffmpeg tidak bisa dijalankan: {e}"))?;
+    let ok = out.status.success() && tmp.is_file();
+    let _ = std::fs::remove_file(&tmp);
+    if ok {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let last = stderr.lines().last().unwrap_or("(stderr kosong)").to_string();
+    Err(format!("ffmpeg exit {:?}: {}", out.status.code(), last.chars().take(300).collect::<String>()))
 }

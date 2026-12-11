@@ -19,14 +19,29 @@ if (-not $Root -or -not (Test-Path $Root)) {
 $Sidecars = Join-Path $Root "src-tauri\sidecars"
 New-Item -ItemType Directory -Force -Path $Sidecars | Out-Null
 
-$Url = "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip"
-$Zip = Join-Path $env:TEMP "ffmpeg-win64.zip"
-$Extract = Join-Path $env:TEMP "ffmpeg-win64-extract"
-
+# Resilient download (CI runners drop big TLS connections): curl with
+# retries + a mirror, verify the archive is really the ~170 MB build.
 Write-Host ">> Repo root : $Root"
 Write-Host ">> Sidecars  : $Sidecars"
-Write-Host ">> Downloading FFmpeg (BtbN win64 gpl) ..."
-Invoke-WebRequest -Uri $Url -OutFile $Zip -UseBasicParsing
+$Urls = @(
+  "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip",
+  "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+)
+$Zip = Join-Path $env:TEMP "ffmpeg-win64.zip"
+$Extract = Join-Path $env:TEMP "ffmpeg-win64-extract"
+$ok = $false
+foreach ($u in $Urls) {
+  for ($i = 1; $i -le 3; $i++) {
+    Write-Host ">> Attempt $i/3 : $u"
+    if (Test-Path $Zip) { Remove-Item $Zip -Force }
+    & curl.exe -sSL --retry 2 --retry-delay 5 --connect-timeout 30 -o $Zip $u
+    if ((Test-Path $Zip) -and ((Get-Item $Zip).Length -gt 50MB)) { $ok = $true; break }
+    Write-Host "    download gagal/terlalu kecil — tunggu 10s lalu coba lagi..."
+    Start-Sleep -Seconds 10
+  }
+  if ($ok) { break }
+}
+if (-not $ok) { throw "Semua percobaan download FFmpeg gagal (2 mirror x 3 attempts)" }
 
 if (Test-Path $Extract) { Remove-Item $Extract -Recurse -Force }
 Write-Host ">> Extracting ..."

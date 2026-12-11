@@ -77,6 +77,7 @@ fn list_fonts(app: tauri::AppHandle) -> Result<Vec<types::FontInfo>, String> {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(d) = exe.parent() {
+            dirs.push(d.join("assets").join("fonts"));
             dirs.push(d.join("fonts"));
         }
     }

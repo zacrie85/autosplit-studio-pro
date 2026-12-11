@@ -3,7 +3,7 @@
 
 import { useStore } from "../store";
 import { ipc } from "../ipc";
-import { PRESETS, computeParts, computeTotalBitrateKbps, type FrameStyle } from "../types";
+import { PRESETS, computeParts, computeTotalBitrateKbps, defaultPosterPositions, type FrameStyle } from "../types";
 import type { ReactNode } from "react";
 import {
   CollapseSection,
@@ -19,6 +19,8 @@ import {
   Type,
   ImageIcon,
   ArrowLeftRight,
+  Move,
+  RotateCcw,
   SlidersHorizontal,
   FolderOpen,
   ShieldAlert,
@@ -31,12 +33,41 @@ import {
 } from "lucide-react";
 
 const FRAME_STYLES: { id: FrameStyle; label: string; desc: string }[] = [
+  { id: "none", label: "Tanpa Bingkai", desc: "Teks polos + bayangan tipis" },
   { id: "glassBox", label: "Modern Glass Box", desc: "Kaca buram transparan" },
   { id: "neonBorder", label: "Neon Border", desc: "Glow neon aksen" },
   { id: "cinematicRibbon", label: "Cinematic Ribbon", desc: "Pita film horizontal" },
   { id: "pillBadge", label: "Solid Pill Badge", desc: "Badge pill solid" },
   { id: "cleanShadow", label: "Clean Shadow", desc: "Bayangan halus" },
 ];
+
+function FrameStyleGrid({
+  value,
+  onChange,
+}: {
+  value: FrameStyle;
+  onChange: (id: FrameStyle) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      {FRAME_STYLES.map((s) => (
+        <button
+          key={s.id}
+          type="button"
+          onClick={() => onChange(s.id)}
+          className={`rounded-lg border px-2.5 py-2 text-left transition ${
+            value === s.id
+              ? "border-indigo-400/70 bg-indigo-500/15 shadow-glow"
+              : "border-white/10 bg-ink-800 hover:border-white/25"
+          }`}
+        >
+          <div className="text-[12px] font-semibold text-zinc-200">{s.label}</div>
+          <div className="text-[10px] text-zinc-500">{s.desc}</div>
+        </button>
+      ))}
+    </div>
+  );
+}
 
 const TRANSITIONS = [
   { value: "fade", label: "Fade" },
@@ -100,6 +131,64 @@ function TextFontTab() {
               onChange={(e) => setPoster({ partLabelPrefix: e.target.value })}
             />
           </Field>
+        </div>
+      </CollapseSection>
+
+      <CollapseSection title="Posisi Teks — Geser Judul & Part" icon={<Move size={13} />}>
+        <p className="mb-2 text-[10.5px] leading-relaxed text-zinc-500">
+          Posisi pusat teks (bug #4). Bisa juga digeser langsung di preview dengan menyeret teksnya.
+        </p>
+        <div className="space-y-2.5">
+          <Field label="Judul — horizontal (kiri ↔ kanan)">
+            <Slider
+              min={0.02}
+              max={0.98}
+              step={0.01}
+              value={settings.poster.titlePosX}
+              onChange={(v) => setPoster({ titlePosX: v })}
+              format={(v) => `${Math.round(v * 100)}%`}
+            />
+          </Field>
+          <Field label="Judul — vertikal (atas ↔ bawah)">
+            <Slider
+              min={0.02}
+              max={0.98}
+              step={0.01}
+              value={settings.poster.titlePosY}
+              onChange={(v) => setPoster({ titlePosY: v })}
+              format={(v) => `${Math.round(v * 100)}%`}
+            />
+          </Field>
+          <Field label="Part — horizontal (kiri ↔ kanan)">
+            <Slider
+              min={0.02}
+              max={0.98}
+              step={0.01}
+              value={settings.poster.partPosX}
+              onChange={(v) => setPoster({ partPosX: v })}
+              format={(v) => `${Math.round(v * 100)}%`}
+            />
+          </Field>
+          <Field label="Part — vertikal (atas ↔ bawah)">
+            <Slider
+              min={0.02}
+              max={0.98}
+              step={0.01}
+              value={settings.poster.partPosY}
+              onChange={(v) => setPoster({ partPosY: v })}
+              format={(v) => `${Math.round(v * 100)}%`}
+            />
+          </Field>
+          <button
+            type="button"
+            className="btn-ghost w-full justify-center py-1.5 text-[12px]"
+            onClick={() => {
+              const d = defaultPosterPositions(settings.aspect === "verticalBlur");
+              setPoster({ titlePosX: d.title.x, titlePosY: d.title.y, partPosX: d.part.x, partPosY: d.part.y });
+            }}
+          >
+            <RotateCcw size={13} /> Reset ke posisi standar
+          </button>
         </div>
       </CollapseSection>
 
@@ -177,24 +266,21 @@ function FramePosterTab() {
         </div>
       </CollapseSection>
 
-      <CollapseSection title="Gaya Frame / Bingkai Judul" icon={<SparkleIcon />}>
-        <div className="grid grid-cols-2 gap-2">
-          {FRAME_STYLES.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => setPoster({ frameStyle: s.id })}
-              className={`rounded-lg border px-2.5 py-2 text-left transition ${
-                settings.poster.frameStyle === s.id
-                  ? "border-indigo-400/70 bg-indigo-500/15 shadow-glow"
-                  : "border-white/10 bg-ink-800 hover:border-white/25"
-              }`}
-            >
-              <div className="text-[12px] font-semibold text-zinc-200">{s.label}</div>
-              <div className="text-[10px] text-zinc-500">{s.desc}</div>
-            </button>
-          ))}
-        </div>
+      <CollapseSection title="Bingkai Judul / Nama Video" icon={<SparkleIcon />}>
+        <p className="mb-2 text-[10.5px] leading-relaxed text-zinc-500">
+          Bingkai khusus untuk judul video — sekarang independen dari bingkai part (bug #5).
+        </p>
+        <FrameStyleGrid
+          value={settings.poster.titleFrameStyle}
+          onChange={(id) => setPoster({ titleFrameStyle: id })}
+        />
+      </CollapseSection>
+
+      <CollapseSection title="Bingkai Part / Label" icon={<SparkleIcon />} defaultOpen={false}>
+        <FrameStyleGrid
+          value={settings.poster.frameStyle}
+          onChange={(id) => setPoster({ frameStyle: id })}
+        />
       </CollapseSection>
     </div>
   );

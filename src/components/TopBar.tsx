@@ -6,8 +6,17 @@ import { Scissors, HardDriveDownload, Zap, XCircle } from "lucide-react";
 import { ProgressBar } from "./ui";
 
 export function TopBar() {
-  const { overall, queueRunning, env, cancelQueue, videos } = useStore();
+  const { overall, queueRunning, queueStartedAt, env, cancelQueue, videos } = useStore();
   const ffOk = env?.ffmpegFound && env?.ffprobeFound;
+  // overall ETA (bug #1b): elapsed vs overall queue fraction
+  let etaLabel: string | null = null;
+  if (queueRunning && queueStartedAt && overall > 0.03 && overall < 1) {
+    const elapsedSec = Math.max(0, (Date.now() - queueStartedAt) / 1000);
+    const etaSec = elapsedSec * (1 / overall - 1);
+    const m = Math.floor(etaSec / 60);
+    const s = Math.round(etaSec % 60);
+    etaLabel = `sisa ≈ ${m}:${String(s).padStart(2, "0")}`;
+  }
 
   return (
     <header className="flex h-14 shrink-0 items-center gap-4 border-b border-white/[0.06] bg-ink-900/80 px-4">
@@ -46,11 +55,16 @@ export function TopBar() {
       <div className="flex-1" />
 
       {queueRunning && (
-        <div className="flex w-72 items-center gap-3">
+        <div className="flex w-80 items-center gap-3">
           <ProgressBar value={overall} />
           <span className="w-10 text-right text-[11px] font-semibold text-indigo-200">
             {Math.round(overall * 100)}%
           </span>
+          {etaLabel && (
+            <span className="chip whitespace-nowrap bg-white/[0.06] text-emerald-300" title="Estimasi sisa waktu antrean">
+              ⏱ {etaLabel}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => void cancelQueue()}

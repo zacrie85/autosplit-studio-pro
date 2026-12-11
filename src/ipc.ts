@@ -109,6 +109,8 @@ export interface Ipc {
   cancelQueue(): Promise<void>;
   listenQueueEvents(handler: (e: QueueEvent) => void): Promise<void>;
   fontPreviewUrl(font: FontInfo): string;
+  /** asset-protocol URL for the source video player ("" in mock mode). */
+  videoPreviewUrl(path: string): string;
 }
 
 function makeMockIpc(): Ipc {
@@ -154,6 +156,9 @@ function makeMockIpc(): Ipc {
     fontPreviewUrl(font) {
       return `/fonts/${font.fileName}`;
     },
+    videoPreviewUrl() {
+      return "";
+    },
   };
 }
 
@@ -188,6 +193,13 @@ function makeTauriIpc(): Ipc {
         return font.absolutePath ? convertFileSrcFn(font.absolutePath) : `/fonts/${font.fileName}`;
       }
       return `/fonts/${font.fileName}`;
+    },
+    videoPreviewUrl(path) {
+      // Tauri asset protocol → <video> can play the source file directly
+      if (IS_TAURI && convertFileSrcFn && path) {
+        return convertFileSrcFn(path);
+      }
+      return "";
     },
   };
 }
