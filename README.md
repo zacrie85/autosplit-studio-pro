@@ -3,9 +3,21 @@
 Aplikasi desktop **edit video otomatis untuk produksi massal** — split hingga **100 video** secara paralel, buat **cover/poster intro 2–3 detik** untuk setiap part, efek transisi, frame judul sinematik, dan render dengan **pembatasan ukuran file yang presisi**.
 
 > Stack: **Tauri v2 (Rust backend) + React 18 + TypeScript + Tailwind CSS + FFmpeg/FFprobe sidecar**
-> Target: Windows 10/11 (installer NSIS & MSI)
+> Target: Windows 10/11 (installer NSIS — file klik-2x)
 
 ![UI](https://img.shields.io/badge/UI-Dark%20Mode%20%7C%20indigo%2Femerald-6366f1) ![engine](https://img.shields.io/badge/engine-Tokio%20Semaphore%20parallel-10b981)
+
+## 📦 Mau file yang bisa di-klik 2x langsung jalan?
+
+Baca **[PANDUAN-EXE.md](PANDUAN-EXE.md)**. Ringkasannya:
+
+- **Jalur A (paling mudah, gratis):** push repo ini ke GitHub-mu → workflow
+  **Build Windows EXE** otomatis men-compile installer → unduh dari tab
+  **Releases** (tag `v1.0.0`) atau **Actions → Artifacts** → klik 2x → jalan.
+  FFmpeg **sudah dibundel di dalam installer**.
+- **Jalur B (PC lokal):** install Node.js + Rust lalu klik 2x
+  **`install-and-run.bat`** — installer dihasilkan di
+  `src-tauri\target\release\bundle\nsis\`.
 
 ---
 
@@ -68,11 +80,18 @@ Script mengunduh build win64 (BtbN) ke `src-tauri\sidecars\`.
 npm run tauri dev
 ```
 
-### 4) Build installer (NSIS + MSI)
+### 4) Build installer (NSIS)
 ```powershell
 npm run tauri build
 ```
-Hasil: `src-tauri\target\release\bundle\nsis\*.exe` dan `...\msi\*.msi`.
+Hasil: `src-tauri\target\release\bundle\nsis\*.exe`.
+
+> 💡 Semua langkah 1–4 di atas dibungkus dalam satu file klik-2x:
+> **`install-and-run.bat`**. Dan bila source ini ada di GitHub, workflow
+> `.github/workflows/build.yml` menjalankan langkah yang sama secara otomatis
+> di server GitHub (gratis) — lihat `PANDUAN-EXE.md`.
+> `bundle.resources` menyertakan `sidecars/*`, jadi **FFmpeg ikut ter-install**
+> bersama aplikasi.
 
 ### Font bawaan
 6 font sudah ter-bundle di `src-tauri/assets/fonts/` (dan `public/fonts/` untuk preview browser).
