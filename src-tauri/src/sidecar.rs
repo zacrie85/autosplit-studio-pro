@@ -19,6 +19,21 @@ use std::sync::OnceLock;
 use crate::ffmpeg_builder::{build_probe_args, pick_hw_encoder};
 use crate::types::EnvStatus;
 
+/// Hide the console window Windows opens for console-subsystem binaries
+/// (ffmpeg/ffprobe). Without `CREATE_NO_WINDOW` every spawned worker pops a
+/// black terminal window on screen while rendering.
+#[cfg(windows)]
+pub fn hide_console(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW)
+}
+
+#[cfg(not(windows))]
+pub fn hide_console(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    cmd
+}
+
 pub struct EnvCache {
     pub ffmpeg: OnceLock<Option<PathBuf>>,
     pub ffprobe: OnceLock<Option<PathBuf>>,
@@ -52,8 +67,9 @@ impl EnvCache {
         if let Some(out) = self.encoders_output.get() {
             return out.clone();
         }
-        let out = std::process::Command::new(ffmpeg)
-            .args(["-hide_banner", "-encoders"])
+        let mut enc = std::process::Command::new(ffmpeg);
+        enc.args(["-hide_banner", "-encoders"]);
+        let out = hide_console(&mut enc)
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
             .unwrap_or_default();
@@ -67,10 +83,9 @@ impl EnvCache {
 
         let mut version = String::new();
         if let Some(p) = &ff {
-            if let Ok(out) = std::process::Command::new(p)
-                .args(["-hide_banner", "-version"])
-                .output()
-            {
+        let mut ver = std::process::Command::new(p);
+        ver.args(["-hide_banner", "-version"]);
+        if let Ok(out) = hide_console(&mut ver).output() {
                 let s = String::from_utf8_lossy(&out.stdout).to_string();
                 if let Some(line) = s.lines().next() {
                     version = line.to_string();
@@ -198,8 +213,10 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
 /// Run ffprobe and parse the JSON into `VideoMeta`. Sync (called from async
 /// commands through `tokio::task::spawn_blocking`).
 pub fn probe_video(ffprobe: &Path, input: &str) -> Result<crate::types::VideoMeta, String> {
-    let out = std::process::Command::new(ffprobe)
-        .args(build_probe_args(ffprobe.to_string_lossy().as_ref(), input).into_iter().skip(1))
+    let mut probe = std::process::Command::new(ffprobe);
+    probe
+        .args(build_probe_args(ffprobe.to_string_lossy().as_ref(), input).into_iter().skip(1));
+    let out = hide_console(&mut probe)
         .output()
         .map_err(|e| format!("gagal menjalankan ffprobe: {e}"))?;
 

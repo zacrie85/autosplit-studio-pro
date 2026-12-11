@@ -686,6 +686,11 @@ async fn run_tracked(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Hide the console window Windows would open for every ffmpeg worker.
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
 
     let mut child = cmd.spawn().map_err(|e| format!("spawn ffmpeg gagal: {e}"))?;
     let stdout = child.stdout.take().expect("stdout piped");
