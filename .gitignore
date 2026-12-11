@@ -1,0 +1,13 @@
+# Build artifacts
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/sidecars/*.exe
+src-tauri/gen/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
