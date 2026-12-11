@@ -44,6 +44,14 @@ jobs:
       - name: Build app + NSIS installer
         run: npm run tauri build
 
+      - name: Verify installer bundles FFmpeg
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          $mb = $exe.Length / 1MB
+          Write-Host "Installer: $($exe.Name) = $([math]::Round($mb,1)) MB"
+          if ($mb -lt 50) { throw "Installer too small ($mb MB) — FFmpeg sidecars were NOT bundled!" }
+
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:

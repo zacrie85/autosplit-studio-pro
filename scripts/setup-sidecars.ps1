@@ -9,8 +9,13 @@
 
 $ErrorActionPreference = "Stop"
 
-$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)  # scripts/ -> project root
-if (-not (Test-Path $Root)) { $Root = (Get-Location).Path }
+# Repo root: prefer `git rev-parse` (works in CI & locally), fallback to
+# scripts/.. — never assume a 2-level parent (GitHub runners nest the repo
+# inside <workspace>/<repo>, which broke the old Split-Path logic).
+$Root = git rev-parse --show-toplevel 2>$null
+if (-not $Root -or -not (Test-Path $Root)) {
+  $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+}
 $Sidecars = Join-Path $Root "src-tauri\sidecars"
 New-Item -ItemType Directory -Force -Path $Sidecars | Out-Null
 
@@ -18,6 +23,8 @@ $Url = "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-ma
 $Zip = Join-Path $env:TEMP "ffmpeg-win64.zip"
 $Extract = Join-Path $env:TEMP "ffmpeg-win64-extract"
 
+Write-Host ">> Repo root : $Root"
+Write-Host ">> Sidecars  : $Sidecars"
 Write-Host ">> Downloading FFmpeg (BtbN win64 gpl) ..."
 Invoke-WebRequest -Uri $Url -OutFile $Zip -UseBasicParsing
 
@@ -32,6 +39,15 @@ $binDir = $bin.DirectoryName
 Copy-Item (Join-Path $binDir "ffmpeg.exe")  (Join-Path $Sidecars "ffmpeg.exe")  -Force
 Copy-Item (Join-Path $binDir "ffprobe.exe") (Join-Path $Sidecars "ffprobe.exe") -Force
 
+# --- HARD ASSERTION: FFmpeg must be large (a wrong path yields a tiny file) ---
+foreach ($f in @("ffmpeg.exe", "ffprobe.exe")) {
+  $p = Join-Path $Sidecars $f
+  if (-not (Test-Path $p)) { throw "MISSING: $p" }
+  $mb = (Get-Item $p).Length / 1MB
+  Write-Host ("    {0}  {1:N1} MB" -f $f, $mb)
+  if ($mb -lt 10) { throw "SUSPICIOUS: $p only $mb MB (expected ~170 MB). Wrong sidecars dir?" }
+}
+
 # also drop copies next to the dev/debug binary so `tauri dev` finds them
 foreach ($dbg in @(
   (Join-Path $Root "src-tauri\target\debug"),
@@ -45,7 +61,5 @@ foreach ($dbg in @(
 
 Remove-Item $Zip -Force
 Write-Host ""
-Write-Host "OK — sidecars siap:"
+Write-Host "OK — sidecars siap di $Sidecars :"
 Get-ChildItem $Sidecars
-Write-Host ""
-Write-Host "App akan menemukan ffmpeg otomatis (exe\sidecars, PATH, atau C:\ffmpeg\bin)."
