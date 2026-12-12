@@ -82,6 +82,11 @@ pub struct PartPlan {
     /// Normalized center positions (bug #4).
     pub title_pos: (f64, f64),
     pub part_pos: (f64, f64),
+    /// v1.10.0: frame neon komposit (judul di dalam box + badge kecil nempel
+    /// di tepi frame) — Some saat style neon 1..5 aktif.
+    pub video_frame: Option<crate::poster_generator::VideoFramePlan>,
+    /// v1.10.0: posisi frame komposit (fraksi 0..1, center-anchored).
+    pub video_frame_pos: (f64, f64),
     pub fps: u32,
 }
 
@@ -111,6 +116,7 @@ pub fn plan_part(
         format!("{} {:02}", poster.part_label_prefix.trim().to_uppercase(), part_index)
     };
     let _ = video_index;
+    let (dw, dh) = (dims.w, dims.h); // TargetDims tidak Copy — dipakai video_frame
 
     // Auto-fit both text layers (bug #3): shrink → wrap → truncate.
     let layout = poster_layout((dims.w, dims.h), dims.vertical);
@@ -153,6 +159,26 @@ pub fn plan_part(
         part_font_size: fitted_part.font_size,
         title_pos: (clamp_pos(poster.title_pos_x), clamp_pos(poster.title_pos_y)),
         part_pos: (clamp_pos(poster.part_pos_x), clamp_pos(poster.part_pos_y)),
+        video_frame: if settings.video_frame_style >= 1
+            && poster.enabled
+            && (settings.video_title_text || settings.video_part_badge)
+        {
+            // v1.10.0: frame komposit — judul di-fit ULANG sampai 4 baris
+            // TANPA pemotongan (judul panjang tampil utuh)
+            Some(crate::poster_generator::build_video_frame_plan(
+                &title,
+                &label,
+                (dw, dh),
+                settings.video_frame_style,
+                font_path,
+            ))
+        } else {
+            None
+        },
+        video_frame_pos: (
+            clamp_pos(settings.video_frame_pos.0),
+            clamp_pos(settings.video_frame_pos.1),
+        ),
         fps,
     }
 }
@@ -430,7 +456,52 @@ pub fn build_filter_complex(
     // gets 5 neon stream-overlay frame styles (user reference images:
     // ON AIR / LIVE neon label frames).
     let mut main_label = "mv".to_string();
+    // v1.10.0: input anullsrc bergeser +1 saat PNG frame komposit jadi input ke-2
+    let silence_idx = INPUTS.silence + usize::from(plan.video_frame.is_some());
     if poster.enabled && (settings.video_title_text || settings.video_part_badge) {
+        if let Some(vp) = &plan.video_frame {
+            // ---------- v1.10.0: FRAME KOMPOSIT ----------
+            // PNG frame (judul di box besar + kotak badge nempel di tepi) di-
+            // overlay dulu, lalu drawtext judul/badge DIGAMBAR DI DALAMNYA —
+            // centering memakai text_w/text_h sehingga selalu presisi.
+            let frm_input = INPUTS.frame + 1;
+            chains.push(format!("[{f}:v]null[frm]", f = frm_input));
+            let (fx, fy) = plan.video_frame_pos;
+            let pngx = format!("max(2,min(w-{}-2,{:.4}*w-{}/2))", vp.png_w, clamp_pos(fx), vp.png_w);
+            let pngy = format!("max(2,min(h-{}-2,{:.4}*h-{}/2))", vp.png_h, clamp_pos(fy), vp.png_h);
+            chains.push(format!("[mv][frm]overlay=x='{pngx}':y='{pngy}'[mvf]"));
+            let font = escape_font_path(font_path);
+            let mut layers: Vec<String> = Vec::new();
+            if settings.video_title_text && vp.has_title_box {
+                layers.push(format!(
+                    "drawtext=fontfile='{f}':textfile='{t}':fontcolor=white:fontsize={fs}:line_spacing={ls}:x='{x}':y='{y}':shadowcolor=black@0.55:shadowx=1:shadowy=1",
+                    f = font,
+                    t = crate::poster_generator::VTITLE_TXT_TOKEN,
+                    fs = vp.title_fs,
+                    ls = vp.line_spacing,
+                    x = format!("{pngx}+{}-text_w/2", vp.title_cx),
+                    y = format!("{pngy}+{}", vp.title_top),
+                ));
+            }
+            if settings.video_part_badge && vp.has_badge {
+                layers.push(format!(
+                    "drawtext=fontfile='{f}':textfile='{t}':fontcolor={c}:fontsize={fs}:x='{x}':y='{y}':shadowcolor=black@0.4:shadowx=1:shadowy=1",
+                    f = font,
+                    t = crate::poster_generator::VPART_TXT_TOKEN,
+                    c = if vp.style >= 4 { "white" } else { "0x0B0B0F" },
+                    fs = vp.badge_fs,
+                    x = format!("{pngx}+{}-text_w/2", vp.badge_cx),
+                    y = format!("{pngy}+{}-text_h/2", vp.badge_cy),
+                ));
+            }
+            if layers.is_empty() {
+                chains.push("[mvf]null[mvt]".into());
+            } else {
+                chains.push(format!("[mvf]{layers}[mvt]", layers = layers.join(",")));
+            }
+            main_label = "mvt".to_string();
+        } else {
+        // ---------- style 0 (polos): teks terpisah (v1.9.0) ----------
         let font = escape_font_path(font_path);
         let badge_fs = plan.part_font_size.max(14);
         let title_fs = plan.title_font_size.max(16);
@@ -469,6 +540,7 @@ pub fn build_filter_complex(
             chains.push(format!("[mv]{layers}[mvt]", layers = layers.join(",")));
             main_label = "mvt".to_string();
         }
+        }
     }
 
     // ---------- audio ----------
@@ -478,7 +550,7 @@ pub fn build_filter_complex(
             // then acrossfade merge (equal 44.1 kHz stereo on both inputs)
             chains.push(format!(
                 "[{s}:a]atrim=0:{pd},asetpts=PTS-STARTPTS[sila]",
-                s = INPUTS.silence,
+                s = silence_idx,
                 pd = fmt_secs(pd)
             ));
             chains.push(format!(
@@ -490,7 +562,7 @@ pub fn build_filter_complex(
             // no source audio: the (extended) silence covers the whole part
             chains.push(format!(
                 "[{s}:a]atrim=0:{tot},asetpts=PTS-STARTPTS[af0]",
-                s = INPUTS.silence,
+                s = silence_idx,
                 tot = fmt_secs(total)
             ));
         } else if job_has_audio {
@@ -501,7 +573,7 @@ pub fn build_filter_complex(
         } else {
             chains.push(format!(
                 "[{s}:a]atrim=0:{tot},asetpts=PTS-STARTPTS[af0]",
-                s = INPUTS.silence,
+                s = silence_idx,
                 tot = fmt_secs(total)
             ));
         }
@@ -577,6 +649,11 @@ fn base_render_args(
         args.push("-i".into());
         args.push(POSTER_FRAME_PLACEHOLDER.into());
     }
+    if plan.video_frame.is_some() {
+        // v1.10.0: input ke-2 = PNG frame neon komposit
+        args.push("-i".into());
+        args.push(VFRAME_IMG_PLACEHOLDER.into());
+    }
     args.extend(anullsrc_input_args(if poster.enabled && job_has_audio {
         poster.duration_sec
     } else {
@@ -596,6 +673,10 @@ fn base_render_args(
 /// Sentinel replaced by the queue manager with the extracted frame path
 /// (kept so builders stay pure & testable without touching the filesystem).
 pub const POSTER_FRAME_PLACEHOLDER: &str = "{{POSTER_FRAME}}";
+
+/// v1.10.0: sentinel path PNG frame komposit (ditulis queue manager ke
+/// work_dir; argumen -i diganti seperti POSTER_FRAME).
+pub const VFRAME_IMG_PLACEHOLDER: &str = "{{VFRAME_IMG}}";
 
 /// Video codec arguments for the chosen preset & encoder availability.
 pub fn codec_args_for_pass(
@@ -843,6 +924,28 @@ mod tests {
         }
     }
 
+    fn plan_with(st: &RenderSettings) -> PartPlan {
+        plan_part(
+            &VideoJob {
+                id: "v".into(),
+                path: "C:/v/a.mp4".into(),
+                title: "Judul: Test, 'Quote'".into(),
+                duration_sec: 120.0,
+                width: 1920,
+                height: 1080,
+                fps: 30.0,
+                has_audio: true,
+            },
+            1,
+            1,
+            0.0,
+            10.0,
+            st,
+            30,
+            "",
+        )
+    }
+
     fn plan() -> PartPlan {
         plan_part(
             &VideoJob {
@@ -952,39 +1055,66 @@ mod tests {
     }
 
     #[test]
-    fn mv_neon_styles_emit_glow_layers() {
-        let s0 = settings();
-        let p = plan();
+    fn mv_neon_styles_use_composite_frame() {
+        // v1.10.0: style 1..5 = frame KOMPOSIT (PNG overlay + drawtext di
+        // dalam box) — judul & PART dalam SATU frame seperti referensi user.
         for style in 1..=5u32 {
             let mut s = settings();
             s.video_frame_style = style;
+            let p = plan_with(&s);
+            let args = build_part_render_args(
+                "ffmpeg",
+                "in.mp4",
+                "poster.png",
+                "out.mp4",
+                &p,
+                &s,
+                "f.ttf",
+                true,
+                30,
+                None,
+                None,
+                None,
+            );
             let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
-            match style {
-                1 => {
-                    assert!(g.contains("borderw=16") && g.contains("bordercolor=0x22D3EE"), "glow cyan judul");
-                    assert!(g.contains("boxcolor=0x22D3EE@0.92"), "badge cyan solid");
-                    assert!(g.contains("bordercolor=0xE879F9@0.45"), "glow magenta badge");
-                }
-                2 => {
-                    assert!(g.contains("bordercolor=0xC084FC"), "glow ungu judul");
-                    assert!(g.contains("boxcolor=0xEC4899@0.92"), "badge pink solid");
-                }
-                3 => {
-                    assert!(g.contains("bordercolor=0x3B82F6"), "glow biru judul");
-                    assert!(g.contains("bordercolor=0x3B82F6@0.45"), "glow biru badge");
-                }
-                4 => {
-                    assert!(g.contains("bordercolor=0x22D3EE@0.90"), "ring luar cyan");
-                    assert!(g.contains("bordercolor=0xF472B6@0.90"), "ring dalam pink");
-                }
-                5 => {
-                    assert!(g.contains("shadowy=7"), "underline neon ribbon");
-                    assert!(g.contains("bordercolor=0x"), "border neon ribbon");
-                }
-                _ => unreachable!(),
+            assert!(args.iter().any(|a| a == "{{VFRAME_IMG}}"), "input PNG frame ada");
+            assert!(g.contains("[2:v]null[frm]"), "label input frame");
+            assert!(g.contains("[mv][frm]overlay=x='"), "overlay frame komposit");
+            assert!(g.contains("-text_w/2':y='"), "judul/badge center di dalam box");
+            assert!(g.contains("[mvf]"), "label setelah overlay");
+            // teks judul fit frame komposit (≤4 baris, utuh)
+            let vp = p.video_frame.as_ref().unwrap();
+            assert!(vp.title_lines.len() <= 4, "maksimal 4 baris");
+            assert!(vp.png_w > 0 && vp.png_h > 0, "dimensi PNG valid");
+            if style == 5 {
+                assert!(vp.badge_on_bottom, "ribbon: badge di bawah frame");
+            } else {
+                assert!(!vp.badge_on_bottom, "badge menempel di tepi atas");
             }
-            let _ = s0;
         }
+    }
+
+    #[test]
+    fn mv_composite_positions_clamped() {
+        let mut s = settings();
+        s.video_frame_style = 2;
+        s.video_frame_pos = (0.0, 1.0); // mentok pojok
+        let p = plan_with(&s);
+        let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
+        assert!(g.contains("max(2,min(w-"), "x frame ter-clamp di dalam video");
+        assert!(g.contains("0.0200*w-"), "fraksi x di-clamp 0.02");
+        assert!(g.contains("0.9800*h-"), "fraksi y di-clamp 0.98");
+    }
+
+    #[test]
+    fn mv_silence_index_shifts_when_frame_present() {
+        let mut s = settings();
+        s.video_frame_style = 1;
+        let p = plan_with(&s);
+        let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
+        // frame = input 2 → anullsrc menjadi input 3
+        assert!(g.contains("[3:a]"), "silence jadi input 3 saat frame aktif");
+        assert!(!g.contains("[2:a]"), "input 2 adalah video frame, bukan audio");
     }
 
     #[test]

@@ -957,4 +957,529 @@ mod tests {
         // band top = 0.5*1280 - (1280*0.215)/2 = 640 - 137.6 = 502
         assert!(band.contains("y=502"), "band follows title: {band}");
     }
+    #[test]
+    fn fit_video_title_long_shows_fully() {
+        // permintaan user v1.10.0: judul sangat panjang TAMPIL UTUH (3-4 baris)
+        let t = "AJENG FEBRIA TERBARU FULL ALBUM POP SUKSE TERPOPULER DUNIA PENGHurang RAHSIA HATMU SAYANG";
+        let f = fit_video_title_real(t, 900.0, 40.0, 14.0, "", 4);
+        assert!(f.lines.len() <= 4, "maksimal 4 baris, dapat {}", f.lines.len());
+        let joined = f.lines.join(" ");
+        for w in t.split_whitespace() {
+            assert!(joined.contains(w), "kata '{w}' hilang — judul tidak boleh terpotong");
+        }
+        assert!(!joined.contains('\u{2026}'), "tanpa elipsis");
+    }
+
+    #[test]
+    fn fit_video_title_cjk_hard_wrap_never_truncates() {
+        let t = "这是一段非常长的中文标题没有任何空格需要自动换行保证完整显示全部文字内容不能再被截断了".repeat(3);
+        let f = fit_video_title_real(&t, 800.0, 40.0, 14.0, "", 4);
+        let joined: String = f.lines.join("");
+        let clean_t: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+        let clean_j: String = joined.chars().filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(clean_j.chars().count(), clean_t.chars().count(), "semua karakter harus tampil");
+    }
+
+    #[test]
+    fn video_frame_plan_layout_sane() {
+        let label = "PART 01";
+        // style 1: badge di tepi ATAS
+        let vp = build_video_frame_plan("Judul Pendek", label, (1280, 720), 1, "");
+        assert!(vp.has_title_box && vp.has_badge);
+        assert!(!vp.badge_on_bottom);
+        assert!(vp.badge_box.1 < vp.main_box.1, "kotak badge di atas box judul");
+        assert!(vp.badge_box.1 + (vp.badge_box.3 as i32) / 2 >= vp.main_box.1 - 2, "badge menempel tepi atas");
+        assert_eq!(vp.title_cx, (vp.png_w as f64 / 2.0).round() as i32);
+        // style 5: badge di tepi BAWAH
+        let vp5 = build_video_frame_plan("Judul Pendek", label, (1280, 720), 5, "");
+        assert!(vp5.badge_on_bottom);
+        assert!(vp5.badge_box.1 > vp5.main_box.1, "kotak badge di bawah box judul");
+        // judul kosong → hanya badge
+        let vpb = build_video_frame_plan("", label, (1280, 720), 1, "");
+        assert!(!vpb.has_title_box && vpb.has_badge);
+    }
+
+    #[test]
+    fn render_video_frame_png_valid() {
+        let vp = build_video_frame_plan(
+            "AJENG FEBRIA TERBARU FULL ALBUM POP SUKSE TERPOPULER",
+            "PART 07",
+            (1280, 720),
+            3,
+            "",
+        );
+        let bytes = render_video_frame_png(&vp, "0x818CF8", "").expect("render sukses");
+        assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']), "magic PNG");
+        let img = image::load_from_memory(&bytes).expect("parse PNG");
+        assert_eq!((img.width(), img.height()), (vp.png_w, vp.png_h));
+        // ada piksel neon (non-transparan) di area frame dan transparan di pojok
+        let rgba = img.to_rgba8();
+        let corner = rgba.get_pixel(0, 0);
+        assert_eq!(corner[3], 0, "pojok PNG transparan (glow margin)");
+        let mut ada_neon = false;
+        for p in rgba.pixels() {
+            if p[3] > 200 {
+                ada_neon = true;
+                break;
+            }
+        }
+        assert!(ada_neon, "ada piksel frame terlihat");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v1.10.0 — frame neon KOMPOSIT untuk teks in-video (permintaan user: frame
+// persis gambar referensi — judul di dalam box besar, badge PART di kotak
+// kecil yang menempel di tepi frame). PNG digambar di sini (crate `image`,
+// rounded rect + glow neon via SDF + blur); teks tetap digambar drawtext di
+// atasnya sehingga centering memakai text_w/text_h ffmpeg (selalu presisi).
+// Layout di-mirror 1:1 oleh `videoFrameLayout` di src/types.ts.
+// ---------------------------------------------------------------------------
+
+/// Fit `text` menjadi ≤ `max_lines` baris yang SEMUA muat di `max_w` px:
+/// font mengecil sampai SELURUH teks muat (tidak pernah dipotong selama
+/// masih di atas `min_fs`) — permintaan user v1.10.0: judul sangat panjang
+/// tampil utuh dalam 3-4 baris. Tanpa font real → fallback estimator.
+pub fn fit_video_title_real(
+    text: &str,
+    max_w: f64,
+    base_fs: f64,
+    min_fs: f64,
+    font_path: &str,
+    max_lines: usize,
+) -> FittedText {
+    let fp = font_path.trim().to_string();
+    let unit = move |s: &str, fs: f64| match measure_text_px(s, fs, &fp) {
+        Some(w) => w * REAL_EM_SAFETY,
+        None => text_em_width(s) * EM_SAFETY * fs,
+    };
+    let mut fs = base_fs.max(min_fs);
+    while fs >= min_fs {
+        if let Some(lines) = wrap_words_into(&unit, text, max_w, fs, max_lines) {
+            return FittedText { lines, font_size: fs.round() as u32 };
+        }
+        fs -= 1.0;
+    }
+    // upaya terakhir: min_fs dengan jumlah baris longgar (praktis tak terjadi)
+    match wrap_words_into(&unit, text, max_w, min_fs, max_lines + 3) {
+        Some(lines) => FittedText { lines, font_size: min_fs.round() as u32 },
+        None => FittedText { lines: vec![text.trim().to_string()], font_size: min_fs.round() as u32 },
+    }
+}
+
+/// Word-wrap greedy; kata yang lebih panjang dari `max_w` dipecah per karakter.
+/// `None` bila butuh lebih dari `max_lines` baris.
+fn wrap_words_into(
+    unit: &dyn Fn(&str, f64) -> f64,
+    text: &str,
+    max_w: f64,
+    fs: f64,
+    max_lines: usize,
+) -> Option<Vec<String>> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() {
+        return Some(vec![text.trim().to_string()]);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for w in words {
+        let cand = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+        if unit(&cand, fs) <= max_w {
+            cur = cand;
+        } else {
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+            }
+            if unit(w, fs) > max_w {
+                // satu kata melebihi lebar → pecah per karakter (CJK tanpa spasi)
+                let mut piece = String::new();
+                for ch in w.chars() {
+                    let c2 = format!("{piece}{ch}");
+                    if piece.is_empty() || unit(&c2, fs) <= max_w {
+                        piece = c2;
+                    } else {
+                        lines.push(std::mem::take(&mut piece));
+                        piece = ch.to_string();
+                    }
+                }
+                cur = piece;
+            } else {
+                cur = w.to_string();
+            }
+        }
+        if lines.len() > max_lines {
+            return None;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    if lines.len() > max_lines {
+        None
+    } else {
+        Some(lines)
+    }
+}
+
+/// Layout frame komposit: ukuran PNG, posisi box judul & kotak badge — semua
+/// dalam piksel video; digambar `render_video_frame_png` dan dipakai
+/// `ffmpeg_builder` untuk posisi drawtext.
+#[derive(Clone, Debug)]
+pub struct VideoFramePlan {
+    pub style: u32,
+    /// Judul ter-fit (≤4 baris, TIDAK dipotong) — ditulis queue manager ke
+    /// textfile VTITLE.
+    pub title_lines: Vec<String>,
+    pub title_fs: u32,
+    pub line_spacing: u32,
+    /// Pusat-x area teks judul & top-y blok teks di dalam PNG.
+    pub title_cx: i32,
+    pub title_top: i32,
+    pub badge_label: String,
+    pub badge_fs: u32,
+    /// Pusat kotak badge di dalam PNG (drawtext center via text_w/text_h).
+    pub badge_cx: i32,
+    pub badge_cy: i32,
+    pub badge_on_bottom: bool,
+    pub has_title_box: bool,
+    pub has_badge: bool,
+    /// Geometri box utama (x, y, w, h) dalam piksel PNG — dipakai renderer
+    /// langsung agar tidak ada rekonstruksi yang bisa meleset.
+    pub main_box: (i32, i32, i32, i32),
+    /// Geometri kotak badge (x, y, w, h); (0,0,0,0) bila tanpa badge.
+    pub badge_box: (i32, i32, i32, i32),
+    pub png_w: u32,
+    pub png_h: u32,
+}
+
+pub fn build_video_frame_plan(
+    title: &str,
+    label: &str,
+    dims: (u32, u32),
+    style: u32,
+    font_path: &str,
+) -> VideoFramePlan {
+    let (w, h) = (dims.0 as f64, dims.1 as f64);
+    let fp = font_path.trim().to_string();
+    let unit = move |s: &str, fs: f64| match measure_text_px(s, fs, &fp) {
+        Some(w2) => w2 * REAL_EM_SAFETY,
+        None => text_em_width(s) * EM_SAFETY * fs,
+    };
+    let has_title = !title.trim().is_empty();
+    let has_badge = !label.trim().is_empty();
+
+    // judul: shrink sampai muat penuh (≤4 baris, tanpa pemotongan)
+    let base_fs = (h * 0.050).clamp(22.0, 92.0);
+    let fitted = fit_video_title_real(title, w * 0.70, base_fs, 14.0, font_path, 4);
+    let tfs = fitted.font_size.max(14) as f64;
+    let ls = (tfs * 0.28).round().max(2.0);
+    let n = fitted.lines.len() as f64;
+    let block_w = fitted.lines.iter().map(|l| unit(l, tfs)).fold(0.0f64, f64::max);
+    let block_h = n * tfs + (n - 1.0) * ls;
+    let pad_x = w * 0.045;
+    let pad_y = tfs * 0.62;
+    let main_w = if has_title { (block_w + 2.0 * pad_x).clamp(w * 0.30, w * 0.92) } else { 0.0 };
+    let main_h = if has_title { (block_h + 2.0 * pad_y).max(tfs * 1.9) } else { 0.0 };
+
+    // badge kecil (kotak PART)
+    let bfs = (h * 0.026).clamp(14.0, 44.0).max(12.0);
+    let bw = if has_badge { (unit(label, bfs) + 2.0 * bfs * 0.85).clamp(110.0, w * 0.60) } else { 0.0 };
+    let bh = if has_badge { bfs * 1.85 } else { 0.0 };
+
+    let glow = (w * 0.020).max(10.0);
+    let margin = glow + 4.0;
+    let badge_on_bottom = style == 5;
+    let badge_overhang = if has_badge { bh / 2.0 + 2.0 } else { 0.0 };
+
+    let png_w = (main_w.max(bw) + 2.0 * margin).ceil() as u32;
+    let main_top = margin + if has_badge && !badge_on_bottom { badge_overhang } else { 0.0 };
+    let png_h = (2.0 * margin + main_h + badge_overhang).ceil() as u32;
+    let badge_cy = if !has_badge {
+        0.0
+    } else if has_title {
+        if badge_on_bottom { main_top + main_h } else { main_top }
+    } else {
+        margin + bh / 2.0
+    };
+    let title_top = main_top + pad_y + tfs * 0.10;
+
+    let main_box = if has_title {
+        (
+            ((png_w as f64 - main_w) / 2.0).round() as i32,
+            main_top.round() as i32,
+            main_w.round() as i32,
+            main_h.round() as i32,
+        )
+    } else {
+        (0, 0, 0, 0)
+    };
+    let badge_box = if has_badge {
+        (
+            // kotak badge di-TENGAH frame (center-x) — nempel di tepi atas/bawah
+            ((png_w as f64 - bw) / 2.0).round() as i32,
+            (badge_cy - bh / 2.0).round() as i32,
+            bw.round() as i32,
+            bh.round() as i32,
+        )
+    } else {
+        (0, 0, 0, 0)
+    };
+    VideoFramePlan {
+        style,
+        title_lines: fitted.lines,
+        title_fs: tfs.round() as u32,
+        line_spacing: ls as u32,
+        title_cx: (png_w as f64 / 2.0).round() as i32,
+        title_top: title_top.round() as i32,
+        badge_label: label.to_string(),
+        badge_fs: bfs.round() as u32,
+        badge_cx: (png_w as f64 / 2.0).round() as i32,
+        badge_cy: badge_cy.round() as i32,
+        badge_on_bottom,
+        has_title_box: has_title,
+        has_badge,
+        main_box,
+        badge_box,
+        png_w,
+        png_h,
+    }
+}
+
+// --------------------------- penggambar PNG --------------------------------
+
+/// Parse hex `0xRRGGBB` / `#RRGGBB` → rgb; fallback indigo bila rusak.
+fn parse_hex_rgb(s: &str) -> [u8; 3] {
+    let t = s.trim().trim_start_matches("0x").trim_start_matches("0X").trim_start_matches('#');
+    if t.len() >= 6 {
+        let hx = |i: usize| u8::from_str_radix(&t[i..i + 2], 16).unwrap_or(0);
+        [hx(0), hx(2), hx(4)]
+    } else {
+        [129, 140, 248]
+    }
+}
+
+/// Signed distance ke rounded-rect (negatif = di dalam).
+fn rr_sdf(px: f64, py: f64, x: f64, y: f64, w: f64, h: f64, r: f64) -> f64 {
+    let hx = w / 2.0;
+    let hy = h / 2.0;
+    let dx = (px - (x + hx)).abs() - (hx - r);
+    let dy = (py - (y + hy)).abs() - (hy - r);
+    let ox = dx.max(0.0);
+    let oy = dy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + dx.max(dy).min(0.0) - r
+}
+
+struct RgbaCanvas {
+    w: u32,
+    h: u32,
+    px: Vec<u8>, // RGBA
+}
+
+impl RgbaCanvas {
+    fn new(w: u32, h: u32) -> Self {
+        Self { w, h, px: vec![0; (w as usize) * (h as usize) * 4] }
+    }
+
+    fn blend(&mut self, x: u32, y: u32, col: [u8; 3], a: f32) {
+        if a <= 0.0 {
+            return;
+        }
+        let i = ((y as usize) * self.w as usize + x as usize) * 4;
+        let da = self.px[i + 3] as f32 / 255.0;
+        let na = (a + da * (1.0 - a)).clamp(0.0, 1.0);
+        if na <= 0.0 {
+            return;
+        }
+        for k in 0..3 {
+            let src = col[k] as f32 / 255.0;
+            let dst = self.px[i + k] as f32 / 255.0;
+            let v = (src * a + dst * da * (1.0 - a)) / na;
+            self.px[i + k] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        self.px[i + 3] = (na * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+
+    /// Rounded-rect dengan fill dan/atau stroke (anti-aliased via SDF).
+    fn paint_rr(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        r: f64,
+        fill: Option<([u8; 3], f32)>,
+        stroke: Option<([u8; 3], f32, f64)>,
+    ) {
+        let x0 = x.floor().max(0.0) as i32;
+        let y0 = y.floor().max(0.0) as i32;
+        let x1 = (x + w).ceil().min(self.w as f64) as i32;
+        let y1 = (y + h).ceil().min(self.h as f64) as i32;
+        for py in y0..y1 {
+            for pxx in x0..x1 {
+                let fx = pxx as f64 + 0.5;
+                let fy = py as f64 + 0.5;
+                let d = rr_sdf(fx, fy, x, y, w, h, r);
+                if let Some((col, a)) = fill {
+                    let cov = ((0.5 - d) as f32).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend(pxx as u32, py as u32, col, a * cov);
+                    }
+                }
+                if let Some((col, a, t)) = stroke {
+                    let cov = ((t / 2.0 + 0.5 - d.abs()) as f32).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend(pxx as u32, py as u32, col, a * cov);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Cat mask (blurred) sebagai lapisan glow berwarna.
+    fn paint_mask_glow(&mut self, mask: &image::GrayImage, col: [u8; 3], strength: f32) {
+        for py in 0..self.h {
+            for pxx in 0..self.w {
+                let a = mask.get_pixel(pxx, py)[0] as f32 / 255.0 * strength;
+                if a > 0.004 {
+                    self.blend(pxx, py, col, a);
+                }
+            }
+        }
+    }
+}
+
+/// Mask cakupan stroke rounded-rect (untuk glow: di-blur lalu dicat).
+fn stroke_mask(w: u32, h: u32, x: f64, y: f64, rw: f64, rh: f64, r: f64, t: f64) -> image::GrayImage {
+    let mut m = image::GrayImage::new(w, h);
+    let x0 = x.floor().max(0.0) as i32;
+    let y0 = y.floor().max(0.0) as i32;
+    let x1 = (x + rw).ceil().min(w as f64) as i32;
+    let y1 = (y + rh).ceil().min(h as f64) as i32;
+    for py in y0..y1 {
+        for pxx in x0..x1 {
+            let d = rr_sdf(pxx as f64 + 0.5, py as f64 + 0.5, x, y, rw, rh, r).abs();
+            let cov = (t / 2.0 + 0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                m.put_pixel(pxx as u32, py as u32, image::Luma([(cov * 255.0) as u8]));
+            }
+        }
+    }
+    m
+}
+
+/// Palet per style — SINKRON dengan videoTitleStyle/videoBadgeStyle (CSS) dan
+/// palet v1.9.0: 1 cyan-magenta (ON AIR), 2 pink-purple (LIVE), 3 pink-blue
+/// (LIVE), 4 ring ganda, 5 ribbon tebal (badge di bawah).
+struct FramePalette {
+    frame: [u8; 3],
+    frame_stroke2: Option<[u8; 3]>,
+    badge_fill: [u8; 3],
+    badge_fill_alpha: f32,
+    badge_stroke: [u8; 3],
+    badge_glow: [u8; 3],
+    badge_text_dark: bool,
+}
+
+fn frame_palette(style: u32, accent: &str) -> FramePalette {
+    match style {
+        1 => FramePalette {
+            frame: [34, 211, 238],
+            frame_stroke2: None,
+            badge_fill: [34, 211, 238],
+            badge_fill_alpha: 0.92,
+            badge_stroke: [255, 255, 255],
+            badge_glow: [232, 121, 249],
+            badge_text_dark: true,
+        },
+        2 => FramePalette {
+            frame: [192, 132, 252],
+            frame_stroke2: None,
+            badge_fill: [236, 72, 153],
+            badge_fill_alpha: 0.92,
+            badge_stroke: [255, 255, 255],
+            badge_glow: [139, 92, 246],
+            badge_text_dark: true,
+        },
+        3 => FramePalette {
+            frame: [59, 130, 246],
+            frame_stroke2: None,
+            badge_fill: [236, 72, 153],
+            badge_fill_alpha: 0.92,
+            badge_stroke: [255, 255, 255],
+            badge_glow: [59, 130, 246],
+            badge_text_dark: true,
+        },
+        4 => FramePalette {
+            frame: [34, 211, 238],
+            frame_stroke2: Some([244, 114, 182]),
+            badge_fill: [11, 11, 15],
+            badge_fill_alpha: 0.55,
+            badge_stroke: [34, 211, 238],
+            badge_glow: [244, 114, 182],
+            badge_text_dark: false,
+        },
+        _ => FramePalette {
+            frame: [244, 114, 182],
+            frame_stroke2: None,
+            badge_fill: [11, 11, 15],
+            badge_fill_alpha: 0.85,
+            badge_stroke: parse_hex_rgb(accent),
+            badge_glow: [236, 72, 153],
+            badge_text_dark: false,
+        },
+    }
+}
+
+/// Gambar PNG frame komposit (transparan di luar frame) — overlay ffmpeg.
+pub fn render_video_frame_png(
+    vp: &VideoFramePlan,
+    accent: &str,
+    font_path: &str,
+) -> Result<Vec<u8>, String> {
+    let _ = font_path; // dipakai pemanggil untuk ukuran; layout sudah di vp
+    let pal = frame_palette(vp.style, accent);
+    let mut c = RgbaCanvas::new(vp.png_w.max(4), vp.png_h.max(4));
+    let glow = ((vp.png_w as f64) * 0.020).max(10.0);
+    let margin = glow + 4.0;
+
+    if vp.has_title_box {
+        let (mx, my, mw, mh) = (vp.main_box.0 as f64, vp.main_box.1 as f64, vp.main_box.2 as f64, vp.main_box.3 as f64);
+        let r = (mh * 0.12).clamp(12.0, 30.0);
+        // 1. interior glassy gelap agar judul terbaca di video apa pun
+        c.paint_rr(mx, my, mw, mh, r, Some(([8, 10, 24], 0.45)), None);
+        // 2. glow neon (dua lapis blur)
+        let m = stroke_mask(vp.png_w, vp.png_h, mx, my, mw, mh, r, 5.0);
+        let g1 = image::imageops::blur(&m, (glow * 0.55) as f32);
+        c.paint_mask_glow(&g1, pal.frame, 0.30);
+        let g2 = image::imageops::blur(&m, (glow * 0.30) as f32);
+        c.paint_mask_glow(&g2, pal.frame, 0.55);
+        // 3. stroke inti (+ ring kedua untuk style 4)
+        c.paint_rr(mx, my, mw, mh, r, None, Some((pal.frame, 1.0, 5.0)));
+        if let Some(c2) = pal.frame_stroke2 {
+            let inset = 9.0;
+            c.paint_rr(mx + inset, my + inset, mw - 2.0 * inset, mh - 2.0 * inset, (r - inset * 0.6).max(6.0), None, Some((c2, 0.95, 3.0)));
+        }
+    }
+
+    if vp.has_badge && vp.badge_box.2 > 0 {
+        let bfs = vp.badge_fs as f64;
+        let (bx, by, bw, bh) = (vp.badge_box.0 as f64, vp.badge_box.1 as f64, vp.badge_box.2 as f64, vp.badge_box.3 as f64);
+        let r = if vp.style == 5 { 4.0 } else { (bh * 0.24).clamp(6.0, 16.0) };
+        // glow badge + fill + stroke
+        let bm = stroke_mask(vp.png_w, vp.png_h, bx, by, bw, bh, r, 4.0);
+        let bg = image::imageops::blur(&bm, (bfs * 0.5) as f32);
+        c.paint_mask_glow(&bg, pal.badge_glow, 0.55);
+        c.paint_rr(bx, by, bw, bh, r, Some((pal.badge_fill, pal.badge_fill_alpha)), None);
+        c.paint_rr(bx, by, bw, bh, r, None, Some((pal.badge_stroke, 0.95, 3.0)));
+        if vp.style == 4 {
+            let inset = 6.0;
+            c.paint_rr(bx + inset, by + inset, bw - 2.0 * inset, bh - 2.0 * inset, (r - 3.0).max(3.0), None, Some((pal.badge_glow, 0.9, 2.0)));
+        }
+    }
+
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(image::ImageBuffer::from_raw(c.w, c.h, c.px).ok_or("canvas rusak")?)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .map_err(|e| format!("gagal encode PNG frame: {e}"))?;
+    Ok(out)
 }

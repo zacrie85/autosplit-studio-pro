@@ -23,7 +23,10 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::ffmpeg_builder::{build_extract_frame_args, build_part_render_args, compute_target_dims, plan_part};
+use crate::ffmpeg_builder::{
+    build_extract_frame_args, build_part_render_args, compute_target_dims, plan_part,
+    VFRAME_IMG_PLACEHOLDER,
+};
 use crate::poster_generator::{
     PartSpan, PART2_TXT_TOKEN, PART_TXT_TOKEN, TITLE2_TXT_TOKEN, TITLE_TXT_TOKEN, VPART_TXT_TOKEN,
     VTITLE_TXT_TOKEN,
@@ -623,7 +626,13 @@ async fn render_part(
         let write = |p: &Path, content: &str| -> Result<(), String> {
             std::fs::write(p, content).map_err(|e| format!("gagal menulis file teks {}: {e}", p.display()))
         };
-        let vtitle_content = plan.title_lines.join("\n");
+        // v1.10.0: saat frame komposit aktif, judul memakai fit 4 baris TANPA
+        // pemotongan (bukan fit poster 2 baris)
+        let vtitle_content = plan
+            .video_frame
+            .as_ref()
+            .map(|f| f.title_lines.join("\n"))
+            .unwrap_or_else(|| plan.title_lines.join("\n"));
         let vpart_content = plan.part_lines.join("\n");
         let mut steps: Vec<(&Path, &str)> = vec![
             (title1_path.as_path(), plan.title_lines.first().map(String::as_str).unwrap_or("")),
@@ -645,6 +654,29 @@ async fn render_part(
                 break;
             }
             text_files.push(p.to_path_buf());
+        }
+    }
+    // v1.10.0: gambar + tulis PNG frame neon komposit ke work_dir
+    let mut frame_img_name = String::new();
+    if text_error.is_none() {
+        if let Some(vp) = &plan.video_frame {
+            frame_img_name = format!("fr-{part_index}-{uid8}.png");
+            let font_abs = resolve_font_path(&app, &settings.poster.font_file);
+            match crate::poster_generator::render_video_frame_png(
+                vp,
+                &settings.poster.accent_color,
+                &font_abs,
+            ) {
+                Ok(bytes) => {
+                    let fp = work_dir.join(&frame_img_name);
+                    if let Err(e) = std::fs::write(&fp, &bytes) {
+                        text_error = Some(format!("gagal menulis PNG frame: {e}"));
+                    } else {
+                        text_files.push(fp);
+                    }
+                }
+                Err(e) => text_error = Some(e),
+            }
         }
     }
     if let Some(e) = text_error {
@@ -786,6 +818,9 @@ async fn render_part(
                         }
                         if s.contains(VPART_TXT_TOKEN) {
                             s = s.replace(VPART_TXT_TOKEN, &vpart_name);
+                        }
+                        if !frame_img_name.is_empty() && s.contains(VFRAME_IMG_PLACEHOLDER) {
+                            s = s.replace(VFRAME_IMG_PLACEHOLDER, &frame_img_name);
                         }
                         s
                     })

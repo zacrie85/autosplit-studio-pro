@@ -355,16 +355,23 @@ function FramePosterTab() {
               ))}
             </Select>
             <p className="mt-1.5 text-[10px] leading-relaxed text-zinc-500">
-              Geser langsung judul / badge di pratinjau video (kiri-kanan-atas-bawah),
-              atau atur presisi dengan slider:
+              {settings.videoFrameStyle >= 1
+                ? "Frame komposit: JUDUL di dalam box + PART di kotak kecil — satu unit. Geser langsung di pratinjau video atau pakai slider:"
+                : "Style polos: geser langsung judul / badge di pratinjau video, atau atur presisi dengan slider:"}
             </p>
             <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-1">
-              {([
-                ["Judul X", "videoTitlePos", 0],
-                ["Judul Y", "videoTitlePos", 1],
-                ["Badge X", "videoPartPos", 0],
-                ["Badge Y", "videoPartPos", 1],
-              ] as const).map(([label, key, idx]) => (
+              {(settings.videoFrameStyle >= 1
+                ? ([
+                    ["Frame X", "videoFramePos", 0],
+                    ["Frame Y", "videoFramePos", 1],
+                  ] as const)
+                : ([
+                    ["Judul X", "videoTitlePos", 0],
+                    ["Judul Y", "videoTitlePos", 1],
+                    ["Badge X", "videoPartPos", 0],
+                    ["Badge Y", "videoPartPos", 1],
+                  ] as const)
+              ).map(([label, key, idx]) => (
                 <label key={`${key}-${idx}`} className="text-[10px] text-zinc-400">
                   {label}
                   <input

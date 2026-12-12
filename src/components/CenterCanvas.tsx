@@ -13,6 +13,7 @@ import {
   defaultPosterPositions,
   fitPosterText,
   posterFontSizes,
+  textEmWidth,
   type FrameStyle,
 } from "../types";
 import { CollapseSection, Segmented, Toggle } from "./ui";
@@ -343,6 +344,88 @@ export function CenterCanvas() {
     return { title: fittedTitle, part: fittedPart };
   }, [title, partLabel, vertical, dims.w, dims.h]);
 
+  // v1.10.0: layout frame komposit (mirror build_video_frame_plan) —
+  // persentase di sini SAMA dengan piksel render di ffmpeg_builder
+  const vframe = useMemo(() => {
+    if (settings.videoFrameStyle < 1) return null;
+    if (!settings.poster.enabled) return null;
+    const st = settings.videoFrameStyle;
+    const hasTitle = settings.videoTitleText && title.trim().length > 0;
+    const hasBadge = settings.videoPartBadge && partLabel.trim().length > 0;
+    const unit = (s2: string, fs: number) => textEmWidth(s2) * 1.1 * fs;
+    const w = dims.w;
+    const h = dims.h;
+    const baseFs = Math.min(92, Math.max(22, h * 0.05));
+    // fit sampai 4 baris TANPA pemotongan (mirror fit_video_title_real)
+    let tfs = baseFs;
+    let lines: string[] | null = null;
+    const wrap = (fs: number, maxLines: number): string[] | null => {
+      const words = title.split(/\s+/).filter(Boolean);
+      if (words.length === 0) return [title.trim()];
+      const out: string[] = [];
+      let cur = "";
+      for (const wd of words) {
+        const cand = cur ? `${cur} ${wd}` : wd;
+        if (unit(cand, fs) <= w * 0.7) {
+          cur = cand;
+        } else {
+          if (cur) out.push(cur);
+          if (unit(wd, fs) > w * 0.7) {
+            let piece = "";
+            for (const ch of wd) {
+              const c2 = piece + ch;
+              if (!piece || unit(c2, fs) <= w * 0.7) piece = c2;
+              else {
+                out.push(piece);
+                piece = ch;
+              }
+            }
+            cur = piece;
+          } else cur = wd;
+        }
+        if (out.length > maxLines) return null;
+      }
+      if (cur) out.push(cur);
+      return out.length > maxLines ? null : out;
+    };
+    while (tfs >= 14) {
+      lines = wrap(tfs, 4);
+      if (lines) break;
+      tfs -= 1;
+    }
+    if (!lines) lines = wrap(14, 7) ?? [title.trim()];
+    tfs = Math.max(14, Math.round(tfs));
+    const ls = Math.max(2, Math.round(tfs * 0.28));
+    const n = lines.length;
+    const blockW = Math.max(1, ...lines.map((l) => unit(l, tfs)));
+    const blockH = n * tfs + (n - 1) * ls;
+    const mainW = hasTitle ? Math.min(w * 0.92, Math.max(w * 0.3, blockW + 2 * w * 0.045)) : 0;
+    const mainH = hasTitle ? Math.max(blockH + 2 * tfs * 0.62, tfs * 1.9) : 0;
+    const bfs = Math.max(12, Math.min(44, Math.max(14, h * 0.026)));
+    const bw = hasBadge ? Math.min(w * 0.6, Math.max(110, unit(partLabel, bfs) + 2 * bfs * 0.85)) : 0;
+    const bh = hasBadge ? bfs * 1.85 : 0;
+    const glow = Math.max(w * 0.02, 10);
+    const margin = glow + 4;
+    const badgeOnBottom = st === 5;
+    const overhang = hasBadge ? bh / 2 + 2 : 0;
+    const pngW = Math.ceil(Math.max(mainW, bw) + 2 * margin);
+    const mainTop = margin + (hasBadge && !badgeOnBottom ? overhang : 0);
+    const pngH = Math.ceil(2 * margin + mainH + overhang);
+    const badgeCy = !hasBadge ? 0 : hasTitle ? (badgeOnBottom ? mainTop + mainH : mainTop) : margin + bh / 2;
+    return {
+      lines: hasTitle ? lines : [],
+      tfs, ls, bfs,
+      mainW, mainH, mainTop,
+      bw, bh,
+      badgeCy: badgeCy,
+      badgeOnBottom,
+      hasTitle, hasBadge,
+      pngW, pngH,
+      titleTop: mainTop + tfs * 0.62 + tfs * 0.1,
+      glow,
+    };
+  }, [settings.videoFrameStyle, settings.poster.enabled, settings.videoTitleText, settings.videoPartBadge, title, partLabel, dims.w, dims.h]);
+
   useEffect(() => {
     setPlaying(false);
   }, [selectedVideoId]);
@@ -445,15 +528,21 @@ export function CenterCanvas() {
 
   // ----- drag posisi judul / badge DI DALAM video (v1.9.0) -----
   const frameRef = useRef<HTMLDivElement>(null);
-  const vDragRef = useRef<"vtitle" | "vpart" | null>(null);
-  const vDragTo = (kind: "vtitle" | "vpart", clientX: number, clientY: number) => {
+  const vDragRef = useRef<"vtitle" | "vpart" | "vframe" | null>(null);
+  const vDragTo = (kind: "vtitle" | "vpart" | "vframe", clientX: number, clientY: number) => {
     const r = frameRef.current?.getBoundingClientRect();
     if (!r || r.width === 0) return;
     const fx = clampPos((clientX - r.left) / r.width);
     const fy = clampPos((clientY - r.top) / r.height);
-    setSettings(kind === "vtitle" ? { videoTitlePos: [fx, fy] } : { videoPartPos: [fx, fy] });
+    setSettings(
+      kind === "vtitle"
+        ? { videoTitlePos: [fx, fy] }
+        : kind === "vpart"
+          ? { videoPartPos: [fx, fy] }
+          : { videoFramePos: [fx, fy] },
+    );
   };
-  const startVDrag = (kind: "vtitle" | "vpart", e: React.PointerEvent<HTMLDivElement>) => {
+  const startVDrag = (kind: "vtitle" | "vpart" | "vframe", e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     vDragRef.current = kind;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -605,9 +694,91 @@ export function CenterCanvas() {
                   />
                 </>
               )}
-              {/* v1.9.0: pratinjau teks terbakar — posisi bisa DIGESER langsung
-                  (center-anchored, sama dengan render) + 5 frame neon */}
-              {settings.poster.enabled && settings.videoPartBadge && (
+              {/* v1.10.0: FRAME KOMPOSIT (style 1..5) — judul di dalam box
+                  neon besar + badge PART di kotak kecil nempel di tepi frame,
+                  satu unit draggable (persis gambar referensi user) */}
+              {settings.poster.enabled && vframe && (settings.videoTitleText || settings.videoPartBadge) && (
+                <div
+                  className="absolute z-10 cursor-grab select-none touch-none active:cursor-grabbing"
+                  style={{
+                    left: `${clampPos(settings.videoFramePos[0]) * 100}%`,
+                    top: `${clampPos(settings.videoFramePos[1]) * 100}%`,
+                    width: `${(vframe.pngW / dims.w) * 100}%`,
+                    height: `${(vframe.pngH / dims.h) * 100}%`,
+                    transform: "translate(-50%, -50%)",
+                  }}
+                  title="Geser untuk memindahkan frame (judul + part)"
+                  onPointerDown={(e) => startVDrag("vframe", e)}
+                  onPointerMove={moveVDrag}
+                  onPointerUp={endVDrag}
+                >
+                  {(() => {
+                    const cs = videoCompositeColors(settings.videoFrameStyle, settings.poster.accentColor);
+                    const cq = (v: number) => `${(v / dims.h) * 100}cqh`;
+                    return (
+                      <>
+                        {vframe.hasTitle && (
+                          <div
+                            className="absolute flex flex-col items-center justify-center"
+                            style={{
+                              left: "50%",
+                              top: `${((vframe.mainTop + vframe.mainH / 2) / vframe.pngH) * 100}%`,
+                              width: `${(vframe.mainW / vframe.pngW) * 100}%`,
+                              height: `${(vframe.mainH / vframe.pngH) * 100}%`,
+                              transform: "translate(-50%, -50%)",
+                              background: "rgba(8,10,24,0.45)",
+                              border: `${cq(2)} solid ${cs.frame}`,
+                              borderRadius: cq(Math.max(12, Math.min(30, vframe.mainH * 0.12))),
+                              boxShadow: `0 0 ${cq(vframe.glow * 0.8)} ${cs.frame}66, 0 0 ${cq(vframe.glow * 1.6)} ${cs.frame}33`,
+                              ...(cs.frame2
+                                ? { outline: `${cq(1.6)} solid ${cs.frame2}`, outlineOffset: cq(4) }
+                                : {}),
+                            }}
+                          >
+                            {vframe.lines.map((line, i) => (
+                              <span
+                                key={i}
+                                className="text-center whitespace-nowrap"
+                                style={{
+                                  fontSize: cq(vframe.tfs),
+                                  lineHeight: 1.28,
+                                  color: "#fff",
+                                  textShadow: "0 1px 2px rgba(0,0,0,0.6)",
+                                  maxWidth: "92%",
+                                }}
+                              >
+                                {line}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {vframe.hasBadge && (
+                          <div
+                            className="absolute whitespace-nowrap font-bold"
+                            style={{
+                              left: "50%",
+                              top: `${(vframe.badgeCy / vframe.pngH) * 100}%`,
+                              transform: "translate(-50%, -50%)",
+                              fontSize: cq(vframe.bfs),
+                              background: cs.badgeFill,
+                              color: cs.badgeText,
+                              border: `${cq(1.5)} solid ${cs.badgeStroke}`,
+                              borderRadius: vframe.badgeOnBottom ? cq(3) : cq(vframe.bh * 0.24),
+                              boxShadow: `0 0 ${cq(vframe.bfs * 0.9)} ${cs.badgeGlow}`,
+                              padding: `${cq(vframe.bfs * 0.42)} ${cq(vframe.bfs * 0.85)}`,
+                              textShadow: cs.badgeText === "#fff" ? "0 0 4px rgba(0,0,0,0.5)" : "none",
+                            }}
+                          >
+                            {partLabel}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
+              {/* v1.9.0: style 0 (polos) — judul & badge terpisah, draggable */}
+              {settings.poster.enabled && settings.videoFrameStyle === 0 && settings.videoPartBadge && (
                 <div
                   className="absolute z-10 cursor-grab select-none whitespace-nowrap touch-none active:cursor-grabbing"
                   style={{
@@ -627,7 +798,7 @@ export function CenterCanvas() {
                   {fit.part.lines.join(" ")}
                 </div>
               )}
-              {settings.poster.enabled && settings.videoTitleText && (
+              {settings.poster.enabled && settings.videoFrameStyle === 0 && settings.videoTitleText && (
                 <div
                   className="absolute z-10 flex max-w-[94%] -translate-x-1/2 -translate-y-1/2 cursor-grab select-none touch-none flex-col items-center active:cursor-grabbing"
                   style={{
@@ -701,6 +872,23 @@ export function CenterCanvas() {
       </CollapseSection>
     </section>
   );
+}
+
+// v1.10.0: warna frame KOMPOSIT per style — sinkron dengan frame_palette
+// (poster_generator.rs) dan videoCompositeLayers.
+function videoCompositeColors(style: number, accent: string) {
+  switch (style) {
+    case 1:
+      return { frame: "#22D3EE", frame2: null as string | null, badgeFill: "#22D3EE", badgeStroke: "#fff", badgeGlow: "rgba(232,121,249,0.65)", badgeText: "#0B0B0F" };
+    case 2:
+      return { frame: "#C084FC", frame2: null, badgeFill: "#EC4899", badgeStroke: "#fff", badgeGlow: "rgba(139,92,246,0.65)", badgeText: "#0B0B0F" };
+    case 3:
+      return { frame: "#3B82F6", frame2: null, badgeFill: "#EC4899", badgeStroke: "#fff", badgeGlow: "rgba(59,130,246,0.65)", badgeText: "#0B0B0F" };
+    case 4:
+      return { frame: "#22D3EE", frame2: "#F472B6" as string | null, badgeFill: "rgba(11,11,15,0.55)", badgeStroke: "#22D3EE", badgeGlow: "rgba(244,114,182,0.6)", badgeText: "#fff" };
+    default:
+      return { frame: "#F472B6", frame2: null, badgeFill: "rgba(11,11,15,0.85)", badgeStroke: accent, badgeGlow: "rgba(236,72,153,0.6)", badgeText: "#fff" };
+  }
 }
 
 // v1.9.0: CSS mirror dari 6 style frame teks in-video (harus sinkron dengan

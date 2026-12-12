@@ -265,6 +265,14 @@ pub struct RenderSettings {
     /// v1.9.0: draggable in-video PART badge position (0..1, center-anchored).
     #[serde(default = "default_video_part_pos")]
     pub video_part_pos: (f64, f64),
+    /// v1.10.0: posisi FRAME KOMPOSIT in-video (judul di box + badge kecil,
+    /// satu unit draggable) — dipakai style neon 1..5.
+    #[serde(default = "default_video_frame_pos")]
+    pub video_frame_pos: (f64, f64),
+}
+
+fn default_video_frame_pos() -> (f64, f64) {
+    (0.5, 0.115)
 }
 
 fn default_video_title_pos() -> (f64, f64) {
@@ -298,6 +306,7 @@ impl Default for RenderSettings {
             video_frame_style: 0,
             video_title_pos: default_video_title_pos(),
             video_part_pos: default_video_part_pos(),
+            video_frame_pos: default_video_frame_pos(),
         }
     }
 }
