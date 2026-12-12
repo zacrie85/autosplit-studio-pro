@@ -39,7 +39,7 @@ foreach ($u in $Urls) {
   for ($i = 1; $i -le 3; $i++) {
     Write-Host ">> Attempt $i/3 : $u"
     if (Test-Path $Zip) { Remove-Item $Zip -Force }
-    & curl.exe -sSL --retry 2 --retry-delay 5 --connect-timeout 30 -o $Zip $u
+    & curl.exe -sSL --retry 2 --retry-delay 5 --connect-timeout 30 --max-time 480 -o $Zip $u
     if ((Test-Path $Zip) -and ((Get-Item $Zip).Length -gt 50MB)) { $ok = $true; break }
     Write-Host "    download gagal/terlalu kecil — tunggu 10s lalu coba lagi..."
     Start-Sleep -Seconds 10
