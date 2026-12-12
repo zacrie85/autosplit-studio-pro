@@ -535,7 +535,7 @@ export function CenterCanvas() {
             // window at the focal %) — sliding the zoom slider moves the crop
             // window LIVE. Blur mode mirrors the ffmpeg blur-background graph.
             <div
-              className="relative overflow-hidden rounded-lg shadow-panel"
+              className="relative overflow-hidden rounded-lg shadow-panel [container-type:size]"
               style={{ aspectRatio: "9 / 16", height: "min(430px, 62vh)" }}
             >
               {settings.aspect === "verticalFill" ? (
@@ -577,6 +577,54 @@ export function CenterCanvas() {
                     }}
                   />
                 </>
+              )}
+              {/* v1.8.0: pratinjau teks yang DI-BAKAR ke video (layout sama
+                  dengan overlay ffmpeg: badge di atas, judul fit di bawah) */}
+              {settings.poster.enabled && settings.videoPartBadge && (
+                <div
+                  className="pointer-events-none absolute z-10 max-w-[93%] whitespace-nowrap"
+                  style={{
+                    top: "3%",
+                    right: "3.5%",
+                    fontSize: `${(fit.part.fontSize / dims.h) * 100}cqh`,
+                    background: `${settings.poster.accentColor}EB`,
+                    color: "#0B0B0F",
+                    padding: "0.22em 0.55em",
+                    borderRadius: "0.3em",
+                    fontWeight: 700,
+                  }}
+                >
+                  {fit.part.lines.join(" ")}
+                </div>
+              )}
+              {settings.poster.enabled && settings.videoTitleText && (
+                <div
+                  className="pointer-events-none absolute z-10 flex w-full flex-col items-center"
+                  style={{
+                    top: `${((0.03 + (fit.part.fontSize * 1.62) / dims.h) * 100).toFixed(2)}%`,
+                    gap: `${((fit.title.fontSize * 0.28) / dims.h) * 100}cqh`,
+                    padding: "0 6%",
+                  }}
+                >
+                  {fit.title.lines.map((line, i) => (
+                    <span
+                      key={i}
+                      className="text-center"
+                      style={{
+                        fontSize: `${(fit.title.fontSize / dims.h) * 100}cqh`,
+                        lineHeight: 1.28,
+                        background: "rgba(0,0,0,0.45)",
+                        color: settings.poster.titleColor,
+                        padding: "0.14em 0.45em",
+                        borderRadius: "0.25em",
+                        textShadow: "1px 1px 2px rgba(0,0,0,0.6)",
+                        maxWidth: "88%",
+                      }}
+                    >
+                      {line}
+                    </span>
+                  ))}
+                </div>
               )}
               <div className="pointer-events-none absolute left-2 top-2 z-10">
                 <span className="chip bg-black/75 text-indigo-200">

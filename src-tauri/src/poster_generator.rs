@@ -14,6 +14,10 @@
 //!   text-escaping crashes (apostrophes, colons, %, CJK) and enables wrapping.
 
 use crate::sanitize::{escape_font_path, fmt_hex_color, fmt_secs};
+use ab_glyph::{Font, FontArc};
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use crate::types::{AspectMode, FrameStyle, SplitConfig, VideoJob};
 
 /// A planned output part: source [start, start+duration).
@@ -105,11 +109,65 @@ pub fn text_em_width(s: &str) -> f64 {
 }
 
 const EM_SAFETY: f64 = 1.10; // estimation error margin
+const REAL_EM_SAFETY: f64 = 1.08; // margin over real font metrics (shaping/hinting)
+
+fn font_cache() -> &'static Mutex<HashMap<String, Option<FontArc>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<FontArc>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Width of `s` rendered at `fs` px with the ACTUAL font file that the
+/// ffmpeg drawtext will use (v1.8.0). Sum of advance widths; kerning is
+/// ignored (covered by REAL_EM_SAFETY). Chars missing from the font fall
+/// back to the per-char estimator. Returns None when the font cannot be
+/// read/parsed — callers fall back to the estimator.
+pub fn measure_text_px(s: &str, fs: f64, font_path: &str) -> Option<f64> {
+    if s.is_empty() || fs <= 0.0 || font_path.trim().is_empty() {
+        return None;
+    }
+    let mut cache = font_cache().lock().ok()?;
+    let font = match cache.entry(font_path.to_string()) {
+        Entry::Occupied(o) => o.get().clone()?,
+        Entry::Vacant(v) => {
+            let parsed = std::fs::read(font_path)
+                .ok()
+                .and_then(|d| FontArc::try_from_vec(d).ok());
+            v.insert(parsed.clone());
+            parsed?
+        }
+    };
+    let upem = font.units_per_em().unwrap_or(0.0);
+    if !(upem > 0.0) {
+        return None;
+    }
+    let mut total = 0.0f64;
+    for c in s.chars() {
+        let gid = font.glyph_id(c);
+        // glyph 0 = .notdef: char tidak ada di font ini -> pakai estimator
+        let adv_units = if gid.0 == 0 && c != '\u{0}' {
+            char_em_width(c) * upem as f64
+        } else {
+            font.h_advance_unscaled(gid) as f64
+        };
+        total += adv_units * fs / upem as f64;
+    }
+    if total <= 0.0 { None } else { Some(total) }
+}
 
 /// Greedy word-wrap into at most `max_lines` lines of width `max_w` at `fs`.
 /// Returns the lines plus whether any words had to be dropped (overflow).
 pub fn wrap_words(text: &str, max_w: f64, fs: f64, max_lines: usize) -> (Vec<String>, bool) {
     let unit = |s: &str| text_em_width(s) * fs * EM_SAFETY;
+    wrap_with(text, max_w, max_lines, &unit)
+}
+
+/// Word-wrap with a pluggable px-width function (estimator or real metrics).
+fn wrap_with(
+    text: &str,
+    max_w: f64,
+    max_lines: usize,
+    unit: &dyn Fn(&str) -> f64,
+) -> (Vec<String>, bool) {
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut dropped = false;
@@ -132,6 +190,48 @@ pub fn wrap_words(text: &str, max_w: f64, fs: f64, max_lines: usize) -> (Vec<Str
     (lines, dropped)
 }
 
+/// Width function: given (text, font_size) -> px width incl. safety margin.
+type WidthFn<'a> = &'a dyn Fn(&str, f64) -> f64;
+
+/// Core shrink -> wrap -> truncate fitting, parametrised by the width fn.
+fn fit_poster_text_impl(text: &str, max_w: f64, base_fs: f64, min_fs: f64, width: WidthFn) -> FittedText {
+    let text = text.trim();
+    let base_fs = base_fs.max(1.0);
+    let min_fs = min_fs.max(6.0);
+    if text.is_empty() {
+        return FittedText { lines: vec![String::new()], font_size: base_fs.round() as u32 };
+    }
+    // 1) single line, shrink to fit (floor: rounding up could overflow)
+    let fs_single = (max_w / width(text, 1.0).max(1e-6)).min(base_fs).floor();
+    if fs_single >= min_fs {
+        return FittedText { lines: vec![text.to_string()], font_size: fs_single as u32 };
+    }
+    // 2) wrap into 2 lines, shrink until BOTH lines fit without dropping words
+    for step in 0..=8usize {
+        let fs = min_fs + (base_fs - min_fs) * (1.0 - step as f64 / 8.0);
+        let unit = |s: &str| width(s, fs);
+        let (lines, dropped) = wrap_with(text, max_w, 2, &unit);
+        if dropped || lines.len() > 2 {
+            continue;
+        }
+        let widest = lines.iter().map(|l| width(l, 1.0)).fold(0.0f64, f64::max);
+        let fs_fit = (max_w / widest.max(1e-6)).min(base_fs);
+        let unit2 = |s: &str| width(s, fs_fit);
+        let (refit, refit_dropped) = wrap_with(text, max_w, 2, &unit2);
+        if !refit_dropped && refit.len() <= 2 && fs_fit >= min_fs {
+            let fs_final = fs_fit.floor().max(min_fs.round());
+            return FittedText { lines: refit, font_size: fs_final as u32 };
+        }
+    }
+    // 3) truncate at min_fs across 2 lines with an ellipsis
+    let unit = |s: &str| width(s, min_fs);
+    let (mut lines, _dropped) = wrap_with(text, max_w, 2, &unit);
+    if let Some(last) = lines.last_mut() {
+        last.push('…');
+    }
+    FittedText { lines, font_size: min_fs.round() as u32 }
+}
+
 /// Result of fitting one text layer onto the canvas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FittedText {
@@ -143,40 +243,22 @@ pub struct FittedText {
 
 /// Fit `text` inside `max_w` px: shrink from `base_fs` down to `min_fs`,
 /// then wrap into 2 lines, then truncate with an ellipsis. Pure & unit-tested;
-/// mirrored by the frontend preview.
+/// mirrored by the frontend preview. Uses the per-char ESTIMATOR.
 pub fn fit_poster_text(text: &str, max_w: f64, base_fs: f64, min_fs: f64) -> FittedText {
-    let text = text.trim();
-    let base_fs = base_fs.max(1.0);
-    let min_fs = min_fs.max(6.0);
-    if text.is_empty() {
-        return FittedText { lines: vec![String::new()], font_size: base_fs.round() as u32 };
-    }
-    // 1) single line, shrink to fit (floor: rounding up could overflow)
-    let fs_single = (max_w / (text_em_width(text) * EM_SAFETY).max(1e-6)).min(base_fs).floor();
-    if fs_single >= min_fs {
-        return FittedText { lines: vec![text.to_string()], font_size: fs_single as u32 };
-    }
-    // 2) wrap into 2 lines, shrink until BOTH lines fit without dropping words
-    for step in 0..=8usize {
-        let fs = min_fs + (base_fs - min_fs) * (1.0 - step as f64 / 8.0);
-        let (lines, dropped) = wrap_words(text, max_w, fs, 2);
-        if dropped || lines.len() > 2 {
-            continue;
-        }
-        let widest = lines.iter().map(|l| text_em_width(l) * EM_SAFETY).fold(0.0f64, f64::max);
-        let fs_fit = (max_w / widest.max(1e-6)).min(base_fs);
-        let (refit, refit_dropped) = wrap_words(text, max_w, fs_fit, 2);
-        if !refit_dropped && refit.len() <= 2 && fs_fit >= min_fs {
-            let fs_final = fs_fit.floor().max(min_fs.round());
-            return FittedText { lines: refit, font_size: fs_final as u32 };
-        }
-    }
-    // 3) truncate at min_fs across 2 lines with an ellipsis
-    let (mut lines, _dropped) = wrap_words(text, max_w, min_fs, 2);
-    if let Some(last) = lines.last_mut() {
-        last.push('…');
-    }
-    FittedText { lines, font_size: min_fs.round() as u32 }
+    let unit = |s: &str, fs: f64| text_em_width(s) * EM_SAFETY * fs;
+    fit_poster_text_impl(text, max_w, base_fs, min_fs, &unit)
+}
+
+/// Like `fit_poster_text`, but measures with the REAL font file the render
+/// uses (v1.8.0 — fixes in-video titles clipped at the frame edges with wide
+/// fonts). Falls back to the estimator when the font is missing/unreadable.
+pub fn fit_poster_text_real(text: &str, max_w: f64, base_fs: f64, min_fs: f64, font_path: &str) -> FittedText {
+    let fp = font_path.trim().to_string();
+    let unit = move |s: &str, fs: f64| match measure_text_px(s, fs, &fp) {
+        Some(w) => w * REAL_EM_SAFETY,
+        None => text_em_width(s) * EM_SAFETY * fs,
+    };
+    fit_poster_text_impl(text, max_w, base_fs, min_fs, &unit)
 }
 
 // ---------------------------------------------------------------------------
@@ -243,6 +325,11 @@ pub fn clamp_pos(v: f64) -> f64 {
 pub const TITLE_TXT_TOKEN: &str = "{{TITLE_TXT}}";
 pub const TITLE2_TXT_TOKEN: &str = "{{TITLE2_TXT}}";
 pub const PART_TXT_TOKEN: &str = "{{PART_TXT}}";
+
+/// v1.8.0: combined (all fitted lines, \n-joined) text files for the in-video
+/// overlay on the MAIN video — separate from the per-line poster card files.
+pub const VTITLE_TXT_TOKEN: &str = "{{VTITLE_TXT}}";
+pub const VPART_TXT_TOKEN: &str = "{{VPART_TXT}}";
 pub const PART2_TXT_TOKEN: &str = "{{PART2_TXT}}";
 
 /// One text layer on the poster.
@@ -673,6 +760,15 @@ mod tests {
             fps: 30.0,
             has_audio: true,
         }
+    }
+
+    #[test]
+    fn fit_poster_text_real_falls_back_without_font() {
+        let a = fit_poster_text("HELLO DUNIA TEKS PANJANG SEKALI", 300.0, 60.0, 20.0);
+        let b = fit_poster_text_real("HELLO DUNIA TEKS PANJANG SEKALI", 300.0, 60.0, 20.0, "");
+        let c = fit_poster_text_real("HELLO DUNIA TEKS PANJANG SEKALI", 300.0, 60.0, 20.0, "/nonexistent/font.ttf");
+        assert_eq!(a, b);
+        assert_eq!(a, c);
     }
 
     #[test]

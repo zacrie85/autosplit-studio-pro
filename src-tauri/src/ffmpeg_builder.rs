@@ -14,7 +14,7 @@
 //!   guaranteed `libx264` fallback.
 
 use crate::poster_generator::{
-    anullsrc_input_args, build_poster_video_chain, clamp_pos, fit_poster_text, is_vertical,
+    anullsrc_input_args, build_poster_video_chain, clamp_pos, fit_poster_text, fit_poster_text_real, is_vertical,
     max_width_frac, min_font_size, poster_layout, TextLayer,
 };
 use crate::presets::{estimate_vbr_kbps, get_preset, video_bitrate_kbps};
@@ -93,6 +93,7 @@ pub fn plan_part(
     part_duration: f64,
     settings: &RenderSettings,
     fps: u32,
+    font_path: &str,
 ) -> PartPlan {
     let preset = get_preset(settings.preset);
     let dims = compute_target_dims(settings.aspect, preset.target_height, job.width, job.height);
@@ -113,17 +114,21 @@ pub fn plan_part(
 
     // Auto-fit both text layers (bug #3): shrink → wrap → truncate.
     let layout = poster_layout((dims.w, dims.h), dims.vertical);
-    let fitted_title = fit_poster_text(
+    // v1.8.0: fit with the REAL font metrics (same file ffmpeg renders with);
+    // falls back to the estimator when the font is unavailable.
+    let fitted_title = fit_poster_text_real(
         &title,
         dims.w as f64 * max_width_frac(true),
         layout.title_font_size as f64,
         min_font_size(dims.h, true) as f64,
+        font_path,
     );
-    let fitted_part = fit_poster_text(
+    let fitted_part = fit_poster_text_real(
         &label,
         dims.w as f64 * max_width_frac(false),
         layout.part_font_size as f64,
         min_font_size(dims.h, false) as f64,
+        font_path,
     );
 
     PartPlan {
@@ -251,36 +256,42 @@ pub fn build_filter_complex(
         ));
     }
 
-    // ---------- in-video text overlays (v1.6.0) ----------
+    // ---------- in-video text overlays (v1.6.0, relayout v1.8.0) ----------
     // Title + "PART NN" burned INTO the video part itself (not only on the
-    // poster cover). Requires the poster text files (same tokens as the card).
+    // poster cover). v1.8.0 FIX: use the SAME fitted lines/sizes as the
+    // poster card (fit_poster_text_real) instead of re-rendering the raw
+    // one-line title at a fixed larger size — long titles no longer overflow
+    // the frame edges — and stack the badge ABOVE the title block so the two
+    // never overlap.
     let mut main_label = "mv".to_string();
     if poster.enabled && (settings.video_title_text || settings.video_part_badge) {
         let font = escape_font_path(font_path);
         let (w, h) = dims;
-        let y = (h as f64 * 0.045).round() as u32;
+        let badge_fs = plan.part_font_size.max(14);
+        let title_fs = plan.title_font_size.max(16);
+        let badge_y = ((h as f64 * 0.030).round() as u32).max(8);
+        let title_y = badge_y + ((badge_fs as f64 * 1.62).round() as u32);
         let mut layers: Vec<String> = Vec::new();
-        if settings.video_title_text {
-            let fs = ((h as f64 * 0.034).round() as u32).max(16);
-            layers.push(format!(
-                "drawtext=fontfile='{f}':textfile='{t}':fontcolor={c}:fontsize={fs}:x='(w-text_w)/2':y={y}:box=1:boxcolor=black@0.45:boxborderw=10:shadowcolor=black@0.6:shadowx=1:shadowy=1",
-                f = font,
-                t = crate::poster_generator::TITLE_TXT_TOKEN,
-                c = fmt_hex_color(&poster.title_color, "FFFFFF"),
-                fs = fs,
-                y = y
-            ));
-        }
         if settings.video_part_badge {
-            let fs = ((h as f64 * 0.028).round() as u32).max(14);
             layers.push(format!(
                 "drawtext=fontfile='{f}':textfile='{t}':fontcolor=0x0B0B0F:fontsize={fs}:x='w-text_w-{m}':y={y}:box=1:boxcolor=0x{ac}@0.92:boxborderw=9",
                 f = font,
-                t = crate::poster_generator::PART_TXT_TOKEN,
+                t = crate::poster_generator::VPART_TXT_TOKEN,
                 ac = poster.accent_color.trim_start_matches("0x").trim_start_matches('#'),
-                fs = fs,
+                fs = badge_fs,
                 m = (w as f64 * 0.035).round().max(16.0),
-                y = y
+                y = badge_y
+            ));
+        }
+        if settings.video_title_text {
+            layers.push(format!(
+                "drawtext=fontfile='{f}':textfile='{t}':fontcolor={c}:fontsize={fs}:line_spacing={ls}:x='(w-text_w)/2':y={y}:box=1:boxcolor=black@0.45:boxborderw=10:shadowcolor=black@0.6:shadowx=1:shadowy=1",
+                f = font,
+                t = crate::poster_generator::VTITLE_TXT_TOKEN,
+                c = fmt_hex_color(&poster.title_color, "FFFFFF"),
+                fs = title_fs,
+                ls = ((title_fs as f64 * 0.28).round() as u32).max(2),
+                y = title_y
             ));
         }
         if !layers.is_empty() {
@@ -679,6 +690,7 @@ mod tests {
             10.0,
             &settings(),
             30,
+            "",
         )
     }
 
@@ -702,6 +714,68 @@ mod tests {
         assert_eq!((d2.w, d2.h), (720, 1280));
         let d3 = compute_target_dims(AspectMode::VerticalBlur, 270, 1920, 1080);
         assert_eq!((d3.w, d3.h), (270, 480));
+    }
+
+    #[test]
+    fn fit_poster_text_real_falls_back_without_font() {
+        let a = fit_poster_text("HELLO DUNIA TEKS PANJANG SEKALI", 300.0, 60.0, 20.0);
+        let b = fit_poster_text_real("HELLO DUNIA TEKS PANJANG SEKALI", 300.0, 60.0, 20.0, "");
+        let c = fit_poster_text_real("HELLO DUNIA TEKS PANJANG SEKALI", 300.0, 60.0, 20.0, "/nonexistent/font.ttf");
+        assert_eq!(a, b);
+        assert_eq!(a, c);
+    }
+
+    #[test]
+    fn mv_overlay_uses_fitted_sizes_and_stacks_badge_above_title() {
+        let mut s = settings();
+        s.aspect = AspectMode::VerticalFill;
+        s.poster.enabled = true;
+        s.video_title_text = true;
+        s.video_part_badge = true;
+        let j = VideoJob {
+            id: "v".into(),
+            path: "C:/v/a.mp4".into(),
+            // judul panjang ala YouTube — dulu dirender satu baris fs tetap 65px
+            // dan terpotong di tepi kiri/kanan frame (laporan user v1.7.0)
+            title: "AJENG FEBRIA - HELIKOPTER TURUN KE PADANG _ IDOL IDOL (OFFICIAL MV AMBEYAR)".into(),
+            duration_sec: 120.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: true,
+        };
+        let p = plan_part(&j, 1, 1, 0.0, 10.0, &s, 30, "");
+        let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
+        // (1) ukuran judul overlay = hasil fit (bukan lagi fs tetap h*0.034)
+        assert!(g.contains(&format!("fontsize={}", p.title_font_size.max(16))), "mv title pakai ukuran fit");
+        // (2) SEMUA baris hasil fit ikut (file gabungan), bukan hanya baris 1
+        assert!(g.contains(crate::poster_generator::VTITLE_TXT_TOKEN), "file gabungan judul");
+        assert!(g.contains(crate::poster_generator::VPART_TXT_TOKEN), "file gabungan badge");
+        assert!(g.contains("line_spacing="), "jarak antar baris diatur");
+        // (3) setiap baris hasil fit muat di dalam 88% lebar frame (estimator)
+        let max_w = p.dims.w as f64 * max_width_frac(true);
+        for line in &p.title_lines {
+            let w = crate::poster_generator::text_em_width(line) * 1.10 * p.title_font_size as f64;
+            assert!(w <= max_w + 0.5, "baris judul muat di frame: {line:?}");
+        }
+        // (4) badge berada DI ATAS blok judul (tidak pernah menimpa teks)
+        let seg = |token: &str| {
+            let a = g.find(token).unwrap();
+            let b = g[a..].find("drawtext=").map(|i| a + i).unwrap_or(g.len());
+            g[a..b].to_string()
+        };
+        let y_of = |segm: &str| -> u32 {
+            let i = segm.find("y=").unwrap();
+            let rest = &segm[i + 2..];
+            let d: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            d.parse().unwrap()
+        };
+        let part_seg = seg(crate::poster_generator::VPART_TXT_TOKEN);
+        let title_seg = seg(crate::poster_generator::VTITLE_TXT_TOKEN);
+        assert!(y_of(&part_seg) < y_of(&title_seg), "badge di atas judul");
+        // (5) badge berada di dalam margin kanan frame
+        let m = ((p.dims.w as f64 * 0.035).round() as u32).max(16);
+        assert!(part_seg.contains(&format!("w-text_w-{m}")), "badge rata kanan dengan margin");
     }
 
     #[test]
@@ -737,7 +811,7 @@ mod tests {
         s.aspect = AspectMode::VerticalBlur;
         let p = plan_part(
             &VideoJob { id: "v".into(), path: "p".into(), title: "T".into(), duration_sec: 120.0, width: 1920, height: 1080, fps: 30.0, has_audio: true },
-            1, 1, 0.0, 10.0, &s, 30,
+            1, 1, 0.0, 10.0, &s, 30, "",
         );
         let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
         assert!(g.contains("boxblur=24:6"));

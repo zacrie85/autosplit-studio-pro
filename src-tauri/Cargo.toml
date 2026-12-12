@@ -1,6 +1,6 @@
 [package]
 name = "autosplit-studio-pro"
-version = "1.7.0"
+version = "1.8.0"
 description = "AutoSplit Studio Pro — batch video splitter & auto-poster renderer"
 authors = ["AutoSplit Studio"]
 edition = "2021"
@@ -14,9 +14,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+ab_glyph = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = [

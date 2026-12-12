@@ -24,7 +24,10 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::ffmpeg_builder::{build_extract_frame_args, build_part_render_args, compute_target_dims, plan_part};
-use crate::poster_generator::{PartSpan, PART2_TXT_TOKEN, PART_TXT_TOKEN, TITLE2_TXT_TOKEN, TITLE_TXT_TOKEN};
+use crate::poster_generator::{
+    PartSpan, PART2_TXT_TOKEN, PART_TXT_TOKEN, TITLE2_TXT_TOKEN, TITLE_TXT_TOKEN, VPART_TXT_TOKEN,
+    VTITLE_TXT_TOKEN,
+};
 use crate::presets::get_preset;
 use crate::sanitize::sanitize_filename;
 use crate::sidecar::EnvCache;
@@ -554,7 +557,17 @@ async fn render_part(
     )
     .ok();
 
-    let mut plan = plan_part(&job, video_index, part_index, span.start_sec, span.duration_sec, &settings, fps);
+    let mut plan =
+        plan_part(
+            &job,
+            video_index,
+            part_index,
+            span.start_sec,
+            span.duration_sec,
+            &settings,
+            fps,
+            &resolve_font_path(&app, &settings.poster.font_file),
+        );
     if let Some((ts, _)) = &shared_frame {
         plan.frame_ts = *ts;
     }
@@ -599,16 +612,27 @@ async fn render_part(
     let title2_path = work_dir.join(&title2_name);
     let part1_path = work_dir.join(&part1_name);
     let part2_path = work_dir.join(&part2_name);
+    // v1.8.0: combined (semua baris hasil fit, \n-joined) untuk overlay in-video
+    let vtitle_name = format!("vt-{part_index}-{uid8}.txt");
+    let vpart_name = format!("vp-{part_index}-{uid8}.txt");
+    let vtitle_path = work_dir.join(&vtitle_name);
+    let vpart_path = work_dir.join(&vpart_name);
     let mut text_files: Vec<PathBuf> = Vec::new();
     let mut text_error: Option<String> = None;
     if settings.poster.enabled {
         let write = |p: &Path, content: &str| -> Result<(), String> {
             std::fs::write(p, content).map_err(|e| format!("gagal menulis file teks {}: {e}", p.display()))
         };
+        let vtitle_content = plan.title_lines.join("\n");
+        let vpart_content = plan.part_lines.join("\n");
         let mut steps: Vec<(&Path, &str)> = vec![
             (title1_path.as_path(), plan.title_lines.first().map(String::as_str).unwrap_or("")),
             (part1_path.as_path(), plan.part_lines.first().map(String::as_str).unwrap_or("")),
         ];
+        if settings.video_title_text || settings.video_part_badge {
+            steps.push((vtitle_path.as_path(), vtitle_content.as_str()));
+            steps.push((vpart_path.as_path(), vpart_content.as_str()));
+        }
         if plan.title_lines.len() > 1 {
             steps.push((title2_path.as_path(), plan.title_lines[1].as_str()));
         }
@@ -756,6 +780,12 @@ async fn render_part(
                         }
                         if part2_path.exists() && s.contains(PART2_TXT_TOKEN) {
                             s = s.replace(PART2_TXT_TOKEN, &part2_name);
+                        }
+                        if s.contains(VTITLE_TXT_TOKEN) {
+                            s = s.replace(VTITLE_TXT_TOKEN, &vtitle_name);
+                        }
+                        if s.contains(VPART_TXT_TOKEN) {
+                            s = s.replace(VPART_TXT_TOKEN, &vpart_name);
                         }
                         s
                     })
