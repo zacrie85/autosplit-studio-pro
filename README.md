@@ -13,7 +13,7 @@ Baca **[PANDUAN-EXE.md](PANDUAN-EXE.md)**. Ringkasannya:
 
 - **Jalur A (paling mudah, gratis):** push repo ini ke GitHub-mu → workflow
   **Build Windows EXE** otomatis men-compile installer → unduh dari tab
-  **Releases** (tag `v1.0.0`) atau **Actions → Artifacts** → klik 2x → jalan.
+  **Releases** (tag `v1.4.0`) atau **Actions → Artifacts** → klik 2x → jalan.
   FFmpeg **sudah dibundel di dalam installer**.
 - **Jalur B (PC lokal):** install Node.js + Rust lalu klik 2x
   **`install-and-run.bat`** — installer dihasilkan di

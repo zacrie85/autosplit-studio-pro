@@ -1,13 +1,13 @@
 //! AutoSplit Studio Pro — Tauri v2 application entry (library form so the
 //! mobile targets stay buildable and the commands stay testable).
 
-mod ffmpeg_builder;
-mod poster_generator;
-mod presets;
+pub mod ffmpeg_builder;
+pub mod poster_generator;
+pub mod presets;
 pub mod queue_manager;
-mod sanitize;
+pub mod sanitize;
 mod sidecar;
-mod types;
+pub mod types;
 
 use tauri::Manager;
 

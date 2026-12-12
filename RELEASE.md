@@ -35,7 +35,7 @@ git commit -m "deskripsi perubahan"
 git push origin main          # akan minta username + password (isi password dengan token)
 ```
 
-## 2. Membuat GitHub Release resmi (v1.0.0)
+## 2. Membuat GitHub Release resmi (v1.4.0)
 
 Agar user bisa download installer langsung dari halaman Releases:
 
@@ -45,14 +45,14 @@ Agar user bisa download installer langsung dari halaman Releases:
    npm run tauri build
    ```
    Hasilnya ada di `src-tauri/target/release/bundle/`:
-   `nsis/AutoSplit Studio Pro_1.0.0_x64-setup.exe` dan `msi/..._x64_en-US.msi`.
+   `nsis/AutoSplit Studio Pro_1.4.0_x64-setup.exe` dan `msi/..._x64_en-US.msi`.
 2. Buat tag dan push:
    ```bash
-   git tag -a v1.0.0 -m "AutoSplit Studio Pro v1.0.0 — rilis pertama"
-   git push origin v1.0.0
+   git tag -a v1.4.0 -m "AutoSplit Studio Pro v1.4.0 — rilis pertama"
+   git push origin v1.4.0
    ```
 3. Buka `https://github.com/zacrie85/autosplit-studio-pro/releases/new`,
-   pilih tag `v1.0.0`, judul `v1.0.0 — Rilis Pertama`, lampirkan installer
+   pilih tag `v1.4.0`, judul `v1.4.0 — Rilis Pertama`, lampirkan installer
    `.exe` / `.msi` + `RELEASE.md`, lalu klik **Publish release**.
 
 ## 3. Keamanan token (WAJIB DIBACA)

@@ -28,14 +28,14 @@ sudah disiapkan).
 3. **Unduh installer** di salah satu dari 2 tempat ini:
    - **Cara normal (disarankan):** buka tab **Releases**
      (`https://github.com/<username-mu>/autosplit-studio-pro/releases`) →
-     di tag **v1.0.0** ada file
-     `AutoSplit Studio Pro_1.0.0_x64-setup.exe` → klik untuk unduh.
-     *(Releases terisi otomatis saat tag `v1.0.0` di-push.)*
+     di tag **v1.4.0** ada file
+     `AutoSplit Studio Pro_1.4.0_x64-setup.exe` → klik untuk unduh.
+     *(Releases terisi otomatis saat tag `v1.4.0` di-push.)*
    - **Alternatif:** di halaman workflow yang selesai → bagian **Artifacts**
      → unduh **AutoSplit-Studio-Pro-Windows-Installer** (butuh login GitHub;
      isinya ZIP berisi EXE).
 
-4. **Klik 2x file `AutoSplit Studio Pro_1.0.0_x64-setup.exe`** →
+4. **Klik 2x file `AutoSplit Studio Pro_1.4.0_x64-setup.exe`** →
    Next → Install → aplikasi otomatis muncul di **Start Menu & desktop**.
    FFmpeg **sudah dibawa di dalam installer** — tidak perlu install FFmpeg sendiri.
 

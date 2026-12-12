@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::ffmpeg_builder::{build_probe_args, pick_hw_encoder};
+use crate::ffmpeg_builder::build_probe_args;
 use crate::types::EnvStatus;
 
 /// Hide the console window Windows opens for console-subsystem binaries
@@ -34,10 +34,40 @@ pub fn hide_console(cmd: &mut std::process::Command) -> &mut std::process::Comma
     cmd
 }
 
+/// True when ffmpeg can actually INITIALIZE the encoder on this machine
+/// (a 1-frame 256x256 probe encode, ~0.3 s even when it fails).
+pub fn hw_probe_ok(ffmpeg: &Path, enc: &str) -> bool {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    cmd.args([
+        "-hide_banner",
+        "-nostdin",
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=256x256:d=0.2:r=30",
+        "-frames:v",
+        "1",
+        "-c:v",
+        enc,
+        "-f",
+        "null",
+        "-",
+    ]);
+    hide_console(&mut cmd)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
 pub struct EnvCache {
     pub ffmpeg: OnceLock<Option<PathBuf>>,
     pub ffprobe: OnceLock<Option<PathBuf>>,
     pub encoders_output: OnceLock<String>,
+    /// Result of the real-encode hardware probe (cached; may be None).
+    pub hw_probed: OnceLock<Option<String>>,
 }
 
 impl EnvCache {
@@ -46,6 +76,7 @@ impl EnvCache {
             ffmpeg: OnceLock::new(),
             ffprobe: OnceLock::new(),
             encoders_output: OnceLock::new(),
+            hw_probed: OnceLock::new(),
         }
     }
 
@@ -57,10 +88,26 @@ impl EnvCache {
         self.ffprobe.get().cloned().flatten()
     }
 
-    /// First available hardware h264 encoder, cached.
+    /// First WORKING hardware h264 encoder, cached.
+    ///
+    /// An encoder that is merely LISTED in `ffmpeg -encoders` can still fail
+    /// at init: a machine without NVIDIA hardware still lists `h264_nvenc`,
+    /// and every render that selects it dies with "Error initializing output
+    /// stream" (exit 1) — the root cause of the "semua render gagal" report.
+    /// So each listed candidate must pass a real 1-frame probe encode.
     pub fn hw_encoder(&self, ffmpeg: &Path) -> Option<String> {
+        if let Some(hit) = self.hw_probed.get() {
+            return hit.clone();
+        }
         let out = self.encoders(ffmpeg);
-        pick_hw_encoder(&out)
+        let listed: Vec<String> = crate::ffmpeg_builder::HW_ENCODER_PRIORITY
+            .iter()
+            .filter(|e| out.contains(**e))
+            .map(|e| e.to_string())
+            .collect();
+        let working = listed.into_iter().find(|enc| hw_probe_ok(ffmpeg, enc));
+        let _ = self.hw_probed.set(working.clone());
+        working
     }
 
     pub fn encoders(&self, ffmpeg: &Path) -> String {
@@ -94,7 +141,7 @@ impl EnvCache {
         }
 
         let encoders = ff.as_ref().map(|p| self.encoders(p)).unwrap_or_default();
-        let hw = pick_hw_encoder(&encoders);
+        let hw = ff.as_ref().and_then(|p| self.hw_encoder(p));
 
         EnvStatus {
             ffmpeg_found: ff.is_some(),
@@ -310,5 +357,21 @@ mod tests {
     #[test]
     fn parse_probe_bad_json() {
         assert!(parse_probe_json("{oops").is_err());
+    }
+
+    #[test]
+    fn probe_rejects_unknown_encoder() {
+        if !std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
+            return; // no ffmpeg on PATH (CI/Windows dev box) — skip
+        }
+        assert!(!hw_probe_ok(Path::new("ffmpeg"), "definitely_not_an_encoder"));
+        // nvenc may or may not work here; the probe must simply answer boolean.
+        let _ = hw_probe_ok(Path::new("ffmpeg"), "h264_nvenc");
+        assert!(hw_probe_ok(Path::new("ffmpeg"), "libx264"));
     }
 }

@@ -1,0 +1,323 @@
+//! REAL-FFMPEG end-to-end render tests.
+//!
+//! These tests execute the exact argument vectors the app builds
+//! (`build_part_render_args`) against a REAL ffmpeg binary, mirroring
+//! `render_part` in queue_manager.rs: work dir with a short-named font,
+//! textfile sentinels swapped to short relative names, cwd=work_dir,
+//! frame extraction first, then 1 or 2 render passes.
+//!
+//! Skipped automatically when no ffmpeg/ffprobe is on PATH.
+
+#![allow(clippy::too_many_arguments)]
+
+use autosplit_studio_pro_lib::ffmpeg_builder::{
+    build_extract_frame_args, build_part_render_args, build_probe_args, plan_part,
+    POSTER_FRAME_PLACEHOLDER,
+};
+use autosplit_studio_pro_lib::poster_generator::{
+    compute_parts, PART2_TXT_TOKEN, PART_TXT_TOKEN, TITLE2_TXT_TOKEN, TITLE_TXT_TOKEN,
+};
+use autosplit_studio_pro_lib::types::{
+    AspectMode, ExportPresetId, RenderSettings, SplitConfig, SplitMode, VideoJob,
+};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+fn ffmpeg_bin() -> PathBuf {
+    PathBuf::from(std::env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".into()))
+}
+
+fn have(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn run_ffmpeg(args: &[String], cwd: &Path) -> (bool, String) {
+    let out = Command::new(ffmpeg_bin())
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn ffmpeg");
+    let stderr_txt = String::from_utf8_lossy(&out.stderr).to_string();
+    let all: Vec<&str> = stderr_txt.lines().collect();
+    let n = all.len();
+    let err = all[n.saturating_sub(6)..].join(" | ");
+    (out.status.success(), err)
+}
+
+fn find_font() -> Option<PathBuf> {
+    let candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/chinese/NotoSansSC-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+    ];
+    candidates.iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+fn job(path: &Path, dur: f64, has_audio: bool) -> VideoJob {
+    VideoJob {
+        id: format!("v-{}", std::process::id()),
+        path: path.display().to_string(),
+        title: "E2E: Judul 'Test' Video".into(),
+        duration_sec: dur,
+        width: 1280,
+        height: 720,
+        fps: 30.0,
+        has_audio,
+    }
+}
+
+/// 8 s 1280x720@30 testsrc2 with 440 Hz sine audio (or silent video).
+fn make_source(dir: &Path, with_audio: bool) -> PathBuf {
+    let src = dir.join("src.mp4");
+    let mut args: Vec<String> = [
+        "-hide_banner", "-y", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=8",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    if with_audio {
+        args.extend(
+            ["-f", "lavfi", "-i", "sine=frequency=440:duration=8"]
+                .iter()
+                .map(|s| s.to_string()),
+        );
+    }
+    args.extend(
+        [
+            "-c:v", "libx264", "-crf", "30", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", "-shortest", "-movflags", "+faststart",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    args.push(src.display().to_string());
+    let (ok, err) = run_ffmpeg(&args, dir);
+    assert!(ok, "gagal membuat video sumber: {err}");
+    src
+}
+
+/// One full part render exactly like render_part does it.
+/// Returns Err with the ffmpeg stderr tail on failure.
+fn render_one_part(
+    settings: &RenderSettings,
+    src: &Path,
+    work: &Path,
+    out_path: &Path,
+    has_audio: bool,
+    hw: Option<&str>,
+    mode: SplitMode,
+) -> Result<f64, String> {
+    let j = job(src, 8.0, has_audio);
+    let split = match mode {
+        SplitMode::FixedDuration => SplitConfig { mode, part_duration_sec: 4.0, part_count: 0 },
+        SplitMode::PartCount => SplitConfig { mode, part_duration_sec: 0.0, part_count: 3 },
+    };
+    let span = compute_parts(&j, &split)[0];
+
+    let font_src = find_font().expect("tidak ada font TTF di sistem");
+    let font_rel = "font.ttf";
+    std::fs::copy(&font_src, work.join(font_rel)).expect("copy font");
+
+    let plan = plan_part(&j, 1, span.index, span.start_sec, span.duration_sec, settings, 30);
+
+    // 1. extract poster frame
+    let frame_png = work.join(format!("asp_frame_{}.png", span.index));
+    if settings.poster.enabled {
+        let ext = build_extract_frame_args(&j.path, plan.frame_ts, frame_png.display().to_string().as_ref());
+        let (ok, err) = run_ffmpeg(&ext, work);
+        assert!(ok, "extract frame gagal: {err}");
+    }
+
+    // 2. textfiles with SHORT relative names
+    let mut names: Vec<(String, String)> = Vec::new();
+    if settings.poster.enabled {
+        names.push((format!("t1-{}.txt", span.index), plan.title_lines.first().cloned().unwrap_or_default()));
+        names.push((format!("p1-{}.txt", span.index), plan.part_lines.first().cloned().unwrap_or_default()));
+        if plan.title_lines.len() > 1 {
+            names.push((format!("t2-{}.txt", span.index), plan.title_lines[1].clone()));
+        }
+        if plan.part_lines.len() > 1 {
+            names.push((format!("p2-{}.txt", span.index), plan.part_lines[1].clone()));
+        }
+        for (n, c) in &names {
+            std::fs::write(work.join(n), c).expect("tulis textfile");
+        }
+    }
+
+    // 3. render passes
+    let preset = autosplit_studio_pro_lib::presets::get_preset(settings.preset);
+    let passlog = work.join(format!("asp_pass_{}", std::process::id()));
+    let passes: Vec<Option<u32>> =
+        if preset.two_pass { vec![Some(1), Some(2)] } else { vec![None] };
+    for pass in passes {
+        let passlog_str = passlog.display().to_string();
+        let mut args = build_part_render_args(
+            "ffmpeg",
+            &j.path,
+            frame_png.display().to_string().as_ref(),
+            out_path.display().to_string().as_ref(),
+            &plan,
+            settings,
+            font_rel,
+            has_audio,
+            30,
+            hw,
+            pass,
+            if preset.two_pass { Some(passlog_str.as_str()) } else { None },
+        );
+        for a in args.iter_mut() {
+            for (tok, suffix) in [
+                (TITLE_TXT_TOKEN, format!("t1-{}.txt", span.index)),
+                (TITLE2_TXT_TOKEN, format!("t2-{}.txt", span.index)),
+                (PART_TXT_TOKEN, format!("p1-{}.txt", span.index)),
+                (PART2_TXT_TOKEN, format!("p2-{}.txt", span.index)),
+            ] {
+                if a.contains(tok) {
+                    *a = a.replace(tok, &suffix);
+                }
+            }
+            if a.contains(POSTER_FRAME_PLACEHOLDER) {
+                *a = a.replace(POSTER_FRAME_PLACEHOLDER, frame_png.display().to_string().as_str());
+            }
+        }
+        let (ok, err) = run_ffmpeg(&args, work);
+        if !ok {
+            return Err(format!("pass {pass:?} gagal: {err}"));
+        }
+    }
+    assert!(out_path.exists(), "output tidak ada setelah render sukses");
+
+    // 4. probe duration
+    let probe = build_probe_args("ffprobe", out_path.display().to_string().as_ref());
+    let out = Command::new(&probe[0])
+        .args(&probe[1..])
+        .output()
+        .expect("spawn ffprobe");
+    let json = String::from_utf8_lossy(&out.stdout).to_string();
+    let dur: f64 = json
+        .split("\"duration\": \"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.0);
+    Ok(dur)
+}
+
+fn fresh_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("asp-e2e-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("work dir");
+    d
+}
+
+fn must_pass(name: &str, settings: &RenderSettings, with_audio: bool, hw: Option<&str>, mode: SplitMode) {
+    if !have("ffmpeg") || !have("ffprobe") {
+        eprintln!("skip {name}: ffmpeg/ffprobe tidak ada");
+        return;
+    }
+    let dir = fresh_dir(name);
+    let src = make_source(&dir, with_audio);
+    let out = dir.join("part.mp4");
+    match render_one_part(settings, &src, &dir, &out, with_audio, hw, mode) {
+        Ok(dur) => {
+            assert!(dur > 0.5, "{name}: durasi output {dur} tidak masuk akal");
+            println!("PASS {name}: output {dur:.2}s");
+        }
+        Err(e) => panic!("FAIL {name}: {e}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// THE user default: p720Max50 two-pass + poster + fade + original aspect.
+#[test]
+fn e2e_default_two_pass_poster_original() {
+    must_pass("two-pass-default", &RenderSettings::default(), true, None, SplitMode::FixedDuration);
+}
+
+/// "Normal" preset single pass (hw detection returns None -> libx264).
+#[test]
+fn e2e_normal_single_pass_libx264() {
+    let mut s = RenderSettings::default();
+    s.preset = ExportPresetId::P1080Normal;
+    must_pass("normal-libx264", &s, true, None, SplitMode::FixedDuration);
+}
+
+/// 9:16 blurred background composition.
+#[test]
+fn e2e_vertical_blur_two_pass() {
+    let mut s = RenderSettings::default();
+    s.aspect = AspectMode::VerticalBlur;
+    must_pass("vertical-blur", &s, true, None, SplitMode::FixedDuration);
+}
+
+/// Poster disabled: plain scale graph.
+#[test]
+fn e2e_poster_disabled() {
+    let mut s = RenderSettings::default();
+    s.preset = ExportPresetId::P1080Normal;
+    s.poster.enabled = false;
+    must_pass("poster-off", &s, true, None, SplitMode::FixedDuration);
+}
+
+/// Video without an audio stream: silence fallback graph.
+#[test]
+fn e2e_no_audio_silence_fallback() {
+    must_pass("no-audio", &RenderSettings::default(), false, None, SplitMode::FixedDuration);
+}
+
+/// PartCount mode -> odd decimal durations everywhere.
+#[test]
+fn e2e_part_count_odd_durations() {
+    must_pass("part-count", &RenderSettings::default(), true, None, SplitMode::PartCount);
+}
+
+/// Documents the reported bug: an encoder that is merely LISTED in
+/// `ffmpeg -encoders` (h264_nvenc on a machine without NVIDIA HW) must not
+/// be trusted. On a GPU-less machine this renders MUST fail — which is why
+/// the app has to PROBE encoders instead of grepping the list.
+#[test]
+fn e2e_nvenc_without_gpu_fails_so_probe_required() {
+    if !have("ffmpeg") {
+        eprintln!("skip nvenc probe: ffmpeg tidak ada");
+        return;
+    }
+    // 1-frame nvenc probe
+    let probe_ok = Command::new(ffmpeg_bin())
+        .args([
+            "-hide_banner", "-y", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.2:r=30",
+            "-frames:v", "1", "-c:v", "h264_nvenc", "-f", "null", "-",
+        ])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if probe_ok {
+        eprintln!("mesin ini punya NVENC fungsional — tes dokumentasi dilewati");
+        return;
+    }
+    // nvenc listed but broken: a render forced to h264_nvenc must fail here.
+    let mut s = RenderSettings::default();
+    s.preset = ExportPresetId::P1080Normal;
+    let dir = fresh_dir("nvenc-doc");
+    let src = make_source(&dir, true);
+    let out = dir.join("part.mp4");
+    let r = render_one_part(&s, &src, &dir, &out, true, Some("h264_nvenc"), SplitMode::FixedDuration);
+    assert!(r.is_err(), "nvenc tanpa GPU seharusnya gagal di mesin ini");
+    let err = r.err().unwrap();
+    // the failure mode differs per platform (init error / invalid argument /
+    // "Nothing was written") — any of these proves the encoder did not work
+    assert!(
+        err.contains("Error") || err.contains("nvenc") || err.contains("Nothing was written"),
+        "pesan error harus dari ffmpeg: {err}"
+    );
+    println!("DOKUMENTASI BUG: render paksa nvenc gagal saat init -> {err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

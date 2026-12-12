@@ -650,71 +650,89 @@ async fn render_part(
     };
 
     let mut render_error: Option<String> = None;
-    for pass in passes {
-        if cancelled.load(Ordering::SeqCst) {
-            render_error = Some("dibatalkan".into());
-            break;
+    let mut used_hw: Option<String> = hw_encoder.clone();
+    // if (and only if) a hardware encoder was attempted, one full retry on
+    // the guaranteed software path protects against drivers that pass the
+    // probe but die on real video
+    let mut retried_on_software = used_hw.is_none();
+    loop {
+        render_error = None;
+        for &pass in passes.iter() {
+            if cancelled.load(Ordering::SeqCst) {
+                render_error = Some("dibatalkan".into());
+                break;
+            }
+            let args = build_part_render_args(
+                ffmpeg.to_string_lossy().as_ref(),
+                &job.path,
+                frame_png.to_string_lossy().as_ref(),
+                tmp_path.to_string_lossy().as_ref(),
+                &plan,
+                &settings,
+                &font_rel,
+                job.has_audio,
+                fps,
+                used_hw.as_deref(),
+                pass,
+                if two_pass { Some(passlog_str.as_str()) } else { None },
+            );
+            // swap textfile sentinels for the SHORT relative work-dir names
+            // (ffmpeg runs with cwd=work_dir — no absolute paths in the graph)
+            let args: Vec<String> = if settings.poster.enabled {
+                args.into_iter()
+                    .map(|a| {
+                        let mut s = a;
+                        if s.contains(TITLE_TXT_TOKEN) {
+                            s = s.replace(TITLE_TXT_TOKEN, &title1_name);
+                        }
+                        if title2_path.exists() && s.contains(TITLE2_TXT_TOKEN) {
+                            s = s.replace(TITLE2_TXT_TOKEN, &title2_name);
+                        }
+                        if s.contains(PART_TXT_TOKEN) {
+                            s = s.replace(PART_TXT_TOKEN, &part1_name);
+                        }
+                        if part2_path.exists() && s.contains(PART2_TXT_TOKEN) {
+                            s = s.replace(PART2_TXT_TOKEN, &part2_name);
+                        }
+                        s
+                    })
+                    .collect()
+            } else {
+                args
+            };
+            if let Err(e) = run_tracked(
+                &ffmpeg,
+                &args,
+                &children,
+                &cancelled,
+                Some(plan.total_duration),
+                &last_emit,
+                &part_key,
+                &app,
+                &job,
+                video_index,
+                part_index,
+                part_count,
+                &aggregate,
+                &work_dir,
+                progress_range(pass),
+            )
+            .await
+            {
+                render_error = Some(e);
+                break;
+            }
         }
-        let args = build_part_render_args(
-            ffmpeg.to_string_lossy().as_ref(),
-            &job.path,
-            frame_png.to_string_lossy().as_ref(),
-            tmp_path.to_string_lossy().as_ref(),
-            &plan,
-            &settings,
-            &font_rel,
-            job.has_audio,
-            fps,
-            hw_encoder.as_deref(),
-            pass,
-            if two_pass { Some(passlog_str.as_str()) } else { None },
-        );
-        // swap textfile sentinels for the SHORT relative work-dir names
-        // (ffmpeg runs with cwd=work_dir — no absolute paths in the graph)
-        let args: Vec<String> = if settings.poster.enabled {
-            args.into_iter()
-                .map(|a| {
-                    let mut s = a;
-                    if s.contains(TITLE_TXT_TOKEN) {
-                        s = s.replace(TITLE_TXT_TOKEN, &title1_name);
-                    }
-                    if title2_path.exists() && s.contains(TITLE2_TXT_TOKEN) {
-                        s = s.replace(TITLE2_TXT_TOKEN, &title2_name);
-                    }
-                    if s.contains(PART_TXT_TOKEN) {
-                        s = s.replace(PART_TXT_TOKEN, &part1_name);
-                    }
-                    if part2_path.exists() && s.contains(PART2_TXT_TOKEN) {
-                        s = s.replace(PART2_TXT_TOKEN, &part2_name);
-                    }
-                    s
-                })
-                .collect()
-        } else {
-            args
-        };
-        if let Err(e) = run_tracked(
-            &ffmpeg,
-            &args,
-            &children,
-            &cancelled,
-            Some(plan.total_duration),
-            &last_emit,
-            &part_key,
-            &app,
-            &job,
-            video_index,
-            part_index,
-            part_count,
-            &aggregate,
-            &work_dir,
-            progress_range(pass),
-        )
-        .await
+        if render_error.is_some()
+            && used_hw.is_some()
+            && !retried_on_software
+            && !cancelled.load(Ordering::SeqCst)
         {
-            render_error = Some(e);
-            break;
+            retried_on_software = true;
+            used_hw = None;
+            continue;
         }
+        break;
     }
 
     // ---------- 3. finalize ----------
@@ -950,12 +968,14 @@ async fn run_tracked(
     match status {
         Ok(st) if st.success() => Ok(()),
         Ok(st) => {
-            let last_err = stderr_tail
-                .lock()
-                .expect("tail lock")
-                .last()
-                .cloned()
-                .unwrap_or_else(|| "stderr kosong".into());
+            // join the last 3 stderr lines — a single line is often a useless
+            // fragment (e.g. just "Error while opening encoder...")
+            let last_err = {
+                let t = stderr_tail.lock().expect("tail lock");
+                let n = t.len();
+                let take = 3.min(n);
+                t[n - take..].join(" | ")
+            };
             if cancelled.load(Ordering::SeqCst) {
                 Err(format!("dibatalkan (ffmpeg exit {:?})", st.code()))
             } else {
