@@ -525,8 +525,8 @@ async fn render_part(
     work_dir: PathBuf,
     font_rel: String,
     output_dir: PathBuf,
-    /// v1.6.0 shared poster: (chosen timestamp, extracted PNG path) reused by
-    /// every part of this video when `poster.shared_poster` is on.
+    // v1.6.0 shared poster: (chosen timestamp, extracted PNG path) reused by
+    // every part of this video when `poster.shared_poster` is on.
     shared_frame: Option<(f64, PathBuf)>,
     aggregate: Arc<Aggregate>,
     cancelled: Arc<AtomicBool>,
