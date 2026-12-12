@@ -6,6 +6,29 @@ push update berikutnya, cara membuat *GitHub Release* resmi, dan aturan keamanan
 
 ---
 
+## 0. Kebijakan rilis otomatis (perjanjian dengan user)
+
+**Setiap selesai upgrade kode, agent LANGSUNG merilis ke GitHub** pada sesi yang
+sama — tidak pernah menumpuk perubahan tanpa rilis. Prosedur wajib tiap upgrade:
+
+1. **Test dulu** — unit test + E2E ffmpeg asli (`cargo test`, skenario render penuh).
+2. **Bump versi di 5 tempat sekaligus** (minor naik tiap rilis, tidak pernah
+   menimpa tag lama):
+   - `package.json` → `"version"`
+   - `src-tauri/tauri.conf.json` → `"version"`
+   - `src-tauri/Cargo.toml` → `version`
+   - `src-tauri/Cargo.lock` → entri `autosplit-studio-pro`
+   - `src/types.ts` → `APP_VERSION` (chip versi di TopBar = bukti build di app)
+3. **Commit + push `main`**, lalu **tag baru `vX.Y.Z`** dan push tag-nya.
+4. **CI Windows otomatis** build installer NSIS dan publish GitHub Release
+   (workflow "Publish GitHub Release (hanya untuk tag v*)").
+5. **Verifikasi rilis** — cek asset `AutoSplit.Studio.Pro_X.Y.Z_x64-setup.exe`
+   ada di release dan bisa diunduh (HTTP 200), baru laporkan link ke user.
+6. Perubahan **dokumentasi saja** (file `.md`) cukup push ke `main` tanpa
+   membuat rilis baru — tidak membakar nomor versi.
+
+---
+
 ## 1. Push update berikutnya (3 langkah)
 
 Setiap kali kamu mengubah kode di folder proyek ini:
