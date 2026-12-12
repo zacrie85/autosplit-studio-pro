@@ -2,6 +2,7 @@
 
 import { useStore } from "../store";
 import { IS_TAURI } from "../ipc";
+import { APP_VERSION } from "../types";
 import { Scissors, HardDriveDownload, Zap, XCircle } from "lucide-react";
 import { ProgressBar } from "./ui";
 
@@ -29,7 +30,8 @@ export function TopBar() {
             AutoSplit <span className="text-indigo-300">Studio Pro</span>
           </div>
           <div className="text-[10px] text-zinc-500">
-            Tauri v2 · Rust · FFmpeg {IS_TAURI ? "· desktop" : "· preview browser (mock)"}
+            Tauri v2 · Rust · FFmpeg {IS_TAURI ? "· desktop" : "· preview browser (mock)"}{" "}
+            <span className="font-bold text-indigo-300">· v{APP_VERSION}</span>
           </div>
         </div>
       </div>

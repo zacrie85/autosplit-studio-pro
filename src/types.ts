@@ -1,6 +1,10 @@
 /** TypeScript mirrors of the Rust data contracts (src-tauri/src/types.rs).
  *  Serde uses rename_all = "camelCase" on both structs and enum variants. */
 
+/** App version — must match package.json / tauri.conf.json / Cargo.toml.
+ *  Shown in the TopBar so users can verify which build they run. */
+export const APP_VERSION = "1.3.0";
+
 export type SplitMode = "fixedDuration" | "partCount";
 
 export type FrameStyle =

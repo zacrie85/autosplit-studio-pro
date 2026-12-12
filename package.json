@@ -1,7 +1,7 @@
 {
   "name": "autosplit-studio-pro",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.3.0",
   "description": "AutoSplit Studio Pro — Batch video splitter & auto-poster renderer (Tauri v2 + Rust + FFmpeg)",
   "type": "module",
   "scripts": {
