@@ -115,7 +115,9 @@ function handleQueueEvent(get: () => AppStore, set: (p: Partial<AppStore>) => vo
             ? "rendering"
             : e.message.toLowerCase().includes("sebagian")
               ? "partial"
-              : "done",
+              : e.message.toLowerCase().includes("gagal")
+                ? "error"
+                : "done",
         parts: prev?.parts ?? new Map(),
         message: e.message,
       });

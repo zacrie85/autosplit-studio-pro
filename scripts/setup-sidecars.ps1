@@ -24,7 +24,12 @@ New-Item -ItemType Directory -Force -Path $Sidecars | Out-Null
 Write-Host ">> Repo root : $Root"
 Write-Host ">> Sidecars  : $Sidecars"
 $Urls = @(
-  "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip",
+  # STABLE release branch ONLY. The "master" builds carry in-development
+  # regressions that broke the app badly (ffmpeg master wrote the x264
+  # 2-pass stats to <prefix>-0.log while pass 2 reads <prefix>-1.log, so
+  # EVERY two-pass render failed with exit code 5 — the "semua render
+  # gagal" report). Release builds do not have this bug.
+  "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-release-latest-win64-gpl.zip",
   "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 )
 $Zip = Join-Path $env:TEMP "ffmpeg-win64.zip"

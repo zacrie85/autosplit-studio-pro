@@ -450,6 +450,14 @@ async fn render_video(
     }
 
     let partial = aggregate.video_partial(&job);
+    let failed = aggregate.video_failed(&job);
+    let msg = if failed == 0 {
+        "Selesai".to_string()
+    } else if partial {
+        format!("Sebagian part gagal / dibatalkan ({failed} part gagal)")
+    } else {
+        format!("GAGAL — semua {failed} part gagal")
+    };
     app.emit(
         QUEUE_EVENT,
         QueueEvent::new(
@@ -460,7 +468,7 @@ async fn render_video(
             spans.len(),
             1.0,
             aggregate.overall(),
-            if partial { "Selesai (sebagian part gagal / dibatalkan)" } else { "Selesai" },
+            &msg,
             "",
         ),
     )
@@ -651,13 +659,21 @@ async fn render_part(
 
     let mut render_error: Option<String> = None;
     let mut used_hw: Option<String> = hw_encoder.clone();
-    // if (and only if) a hardware encoder was attempted, one full retry on
-    // the guaranteed software path protects against drivers that pass the
-    // probe but die on real video
+    // Retry chain (each rung only if the previous one actually failed and the
+    // queue was not cancelled):
+    //   1. as configured (hw encoder if detected, 1 or 2 passes)
+    //   2. software two-pass (protects against drivers that pass the probe
+    //      but die on real video)
+    //   3. software SINGLE-pass (protects against ffmpeg builds whose two-pass
+    //      is broken — ffmpeg master regressed the x264 stats-file naming:
+    //      pass 1 wrote <prefix>-0.log while pass 2 reads <prefix>-1.log, so
+    //      every two-pass render failed; single-pass keeps the app working)
     let mut retried_on_software = used_hw.is_none();
+    let mut forced_single_pass = false;
     loop {
         render_error = None;
-        for &pass in passes.iter() {
+        let plist: &[Option<u32>] = if forced_single_pass { &[None] } else { passes.as_slice() };
+        for &pass in plist.iter() {
             if cancelled.load(Ordering::SeqCst) {
                 render_error = Some("dibatalkan".into());
                 break;
@@ -723,20 +739,39 @@ async fn render_part(
                 break;
             }
         }
-        if render_error.is_some()
-            && used_hw.is_some()
-            && !retried_on_software
-            && !cancelled.load(Ordering::SeqCst)
-        {
-            retried_on_software = true;
-            used_hw = None;
-            continue;
+        if render_error.is_some() && !cancelled.load(Ordering::SeqCst) {
+            if used_hw.is_some() && !retried_on_software {
+                // rung 2: retry entirely on the software encoder
+                retried_on_software = true;
+                used_hw = None;
+                continue;
+            }
+            if two_pass && !forced_single_pass {
+                // rung 3: two-pass is broken on this ffmpeg — degrade to one
+                // single VBR-capped invocation so the part still gets written
+                forced_single_pass = true;
+                continue;
+            }
         }
         break;
     }
 
     // ---------- 3. finalize ----------
     if let Some(err) = render_error {
+        append_render_log(
+            &output_dir,
+            &format!(
+                "{} PART {} — [{}x{}, preset {:?}, hw {:?}, single-pass {}] {}",
+                job.title,
+                part_index,
+                dims.0,
+                dims.1,
+                settings.preset,
+                used_hw,
+                forced_single_pass,
+                err
+            ),
+        );
         cleanup_partial(&tmp_path, &frame_png, Some(&passlogfile_prefix), &text_files);
         aggregate.part_failed(&job);
         app.emit(
@@ -800,6 +835,20 @@ async fn render_part(
             ),
         )
         .ok();
+    }
+}
+
+/// Append one diagnostic line to <output_dir>/render-errors.log so failures
+/// stay readable after the fact (the playlist row only shows a truncated text).
+fn append_render_log(dir: &Path, line: &str) {
+    use std::io::Write;
+    let path = dir.join("render-errors.log");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "[{ts}] {line}");
     }
 }
 
@@ -1025,7 +1074,7 @@ pub struct Aggregate {
     finished_parts: Mutex<usize>,
     failed_parts: Mutex<usize>,
     /// video id -> (declared parts, finished parts)
-    per_video: Mutex<HashMap<String, (usize, usize)>>,
+    per_video: Mutex<HashMap<String, (usize, usize, usize)>>, // (declared, finished, failed)
     playlist_len: usize,
 }
 
@@ -1041,7 +1090,7 @@ impl Aggregate {
             total_parts: Mutex::new(0),
             finished_parts: Mutex::new(0),
             failed_parts: Mutex::new(0),
-            per_video: Mutex::new(videos.iter().map(|v| (v.id.clone(), (0, 0))).collect()),
+            per_video: Mutex::new(videos.iter().map(|v| (v.id.clone(), (0, 0, 0))).collect()),
             playlist_len: videos.len(),
         }
     }
@@ -1055,7 +1104,7 @@ impl Aggregate {
         self.per_video
             .lock()
             .expect("agg lock")
-            .insert(job.id.clone(), (parts, 0));
+            .insert(job.id.clone(), (parts, 0, 0));
     }
 
     pub fn parts_of(&self, job: &VideoJob) -> usize {
@@ -1079,7 +1128,19 @@ impl Aggregate {
         *self.failed_parts.lock().expect("agg lock") += 1;
         if let Some(entry) = self.per_video.lock().expect("agg lock").get_mut(&job.id) {
             entry.1 += 1;
+            entry.2 += 1;
         }
+    }
+
+    /// number of FAILED parts of this video (failed never means done — the
+    /// status chip must not show a green "Selesai" for a fully failed render)
+    pub fn video_failed(&self, job: &VideoJob) -> usize {
+        self.per_video
+            .lock()
+            .expect("agg lock")
+            .get(&job.id)
+            .map(|(_, _, failed)| *failed)
+            .unwrap_or(0)
     }
 
     /// true when some parts of this video never finished

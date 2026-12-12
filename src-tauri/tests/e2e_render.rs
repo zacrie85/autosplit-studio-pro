@@ -61,24 +61,37 @@ fn find_font() -> Option<PathBuf> {
 }
 
 fn job(path: &Path, dur: f64, has_audio: bool) -> VideoJob {
+    job_dims(path, dur, has_audio, 1280, 720)
+}
+
+fn job_dims(path: &Path, dur: f64, has_audio: bool, w: u32, h: u32) -> VideoJob {
     VideoJob {
         id: format!("v-{}", std::process::id()),
         path: path.display().to_string(),
         title: "E2E: Judul 'Test' Video".into(),
         duration_sec: dur,
-        width: 1280,
-        height: 720,
+        width: w,
+        height: h,
         fps: 30.0,
         has_audio,
     }
 }
 
-/// 8 s 1280x720@30 testsrc2 with 440 Hz sine audio (or silent video).
+/// 8 s testsrc2 with 440 Hz sine audio (or silent video).
 fn make_source(dir: &Path, with_audio: bool) -> PathBuf {
+    make_source_res(dir, with_audio, 1280, 720)
+}
+
+/// The reported failing case: Full-HD source (1920x1080) split to 9:16.
+fn make_source_1080p(dir: &Path, with_audio: bool) -> PathBuf {
+    make_source_res(dir, with_audio, 1920, 1080)
+}
+
+fn make_source_res(dir: &Path, with_audio: bool, w: u32, h: u32) -> PathBuf {
     let src = dir.join("src.mp4");
     let mut args: Vec<String> = [
         "-hide_banner", "-y", "-loglevel", "error",
-        "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=8",
+        "-f", "lavfi", "-i", &format!("testsrc2=size={w}x{h}:rate=30:duration=8"),
     ]
     .iter()
     .map(|s| s.to_string())
@@ -115,7 +128,22 @@ fn render_one_part(
     hw: Option<&str>,
     mode: SplitMode,
 ) -> Result<f64, String> {
-    let j = job(src, 8.0, has_audio);
+    render_one_part_dims(settings, src, work, out_path, has_audio, hw, mode, 1280, 720)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_one_part_dims(
+    settings: &RenderSettings,
+    src: &Path,
+    work: &Path,
+    out_path: &Path,
+    has_audio: bool,
+    hw: Option<&str>,
+    mode: SplitMode,
+    jw: u32,
+    jh: u32,
+) -> Result<f64, String> {
+    let j = job_dims(src, 8.0, has_audio, jw, jh);
     let split = match mode {
         SplitMode::FixedDuration => SplitConfig { mode, part_duration_sec: 4.0, part_count: 0 },
         SplitMode::PartCount => SplitConfig { mode, part_duration_sec: 0.0, part_count: 3 },
@@ -277,6 +305,29 @@ fn e2e_no_audio_silence_fallback() {
 #[test]
 fn e2e_part_count_odd_durations() {
     must_pass("part-count", &RenderSettings::default(), true, None, SplitMode::PartCount);
+}
+
+/// THE EXACT reported case: Full-HD source, 9:16 Blur BG (Shorts, 720x1280),
+/// default preset (two-pass) + poster + Ken Burns.
+#[test]
+fn e2e_user_case_1080p_vertical_shorts() {
+    if !have("ffmpeg") || !have("ffprobe") {
+        eprintln!("skip user-case: ffmpeg/ffprobe tidak ada");
+        return;
+    }
+    let dir = fresh_dir("user-case-1080p-vertical");
+    let src = make_source_1080p(&dir, true);
+    let out = dir.join("part.mp4");
+    let mut s = RenderSettings::default();
+    s.aspect = AspectMode::VerticalBlur;
+    match render_one_part_dims(&s, &src, &dir, &out, true, None, SplitMode::FixedDuration, 1920, 1080) {
+        Ok(dur) => {
+            assert!(dur > 0.5, "user-case: durasi output {dur} tidak masuk akal");
+            println!("PASS user-case-1080p-vertical: output {dur:.2}s");
+        }
+        Err(e) => panic!("FAIL user-case-1080p-vertical: {e}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Documents the reported bug: an encoder that is merely LISTED in

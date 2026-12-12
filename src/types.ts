@@ -3,7 +3,7 @@
 
 /** App version — must match package.json / tauri.conf.json / Cargo.toml.
  *  Shown in the TopBar so users can verify which build they run. */
-export const APP_VERSION = "1.4.0";
+export const APP_VERSION = "1.5.0";
 
 export type SplitMode = "fixedDuration" | "partCount";
 
