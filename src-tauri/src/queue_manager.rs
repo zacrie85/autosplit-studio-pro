@@ -1112,7 +1112,7 @@ impl Aggregate {
             .lock()
             .expect("agg lock")
             .get(&job.id)
-            .map(|(declared, _)| *declared)
+            .map(|(declared, _, _)| *declared)
             .unwrap_or(0)
     }
 
@@ -1149,7 +1149,7 @@ impl Aggregate {
             .lock()
             .expect("agg lock")
             .get(&job.id)
-            .map(|(declared, finished)| finished < declared)
+            .map(|(declared, finished, _)| finished < declared)
             .unwrap_or(false)
     }
 
