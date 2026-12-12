@@ -255,6 +255,24 @@ pub struct RenderSettings {
     /// Horizontal crop-window center for VerticalFill, 0..100 (%). 50 = center.
     #[serde(default = "default_crop_focus")]
     pub crop_focus_x: f64,
+    /// v1.9.0: frame style of the in-video overlay — 0 plain + 5 neon
+    /// stream-overlay presets (user reference images: ON AIR / LIVE frames).
+    #[serde(default)]
+    pub video_frame_style: u32,
+    /// v1.9.0: draggable in-video TITLE position (0..1, center-anchored).
+    #[serde(default = "default_video_title_pos")]
+    pub video_title_pos: (f64, f64),
+    /// v1.9.0: draggable in-video PART badge position (0..1, center-anchored).
+    #[serde(default = "default_video_part_pos")]
+    pub video_part_pos: (f64, f64),
+}
+
+fn default_video_title_pos() -> (f64, f64) {
+    (0.5, 0.105)
+}
+
+fn default_video_part_pos() -> (f64, f64) {
+    (0.85, 0.047)
 }
 
 fn default_crop_focus() -> f64 {
@@ -277,6 +295,9 @@ impl Default for RenderSettings {
             video_title_text: true,
             video_part_badge: true,
             crop_focus_x: 50.0,
+            video_frame_style: 0,
+            video_title_pos: default_video_title_pos(),
+            video_part_pos: default_video_part_pos(),
         }
     }
 }

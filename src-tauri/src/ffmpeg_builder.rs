@@ -157,6 +157,172 @@ pub fn plan_part(
     }
 }
 
+/// Neon frame palettes for the in-video overlay (v1.9.0). Each style pairs a
+/// TITLE glow color with a BADGE fill/glow color — mirroring the user's
+/// stream-overlay reference images (ON AIR cyan-magenta, LIVE pink-purple,
+/// LIVE pink-blue) plus a double-ring and a chunky-ribbon variant.
+fn video_glow_title_passes(font: &str, fs: u32, ls: u32, x: &str, y: &str, glow: &str, core: &str) -> Vec<String> {
+    let t = crate::poster_generator::VTITLE_TXT_TOKEN;
+    let pass = |bw: u32, color: &str, alpha: &str| {
+        format!(
+            "drawtext=fontfile='{f}':textfile='{t}':fontcolor=white:fontsize={fs}:line_spacing={ls}:x='{x}':y='{y}':borderw={bw}:bordercolor=0x{c}@{a}",
+            f = font,
+            t = t,
+            fs = fs,
+            ls = ls,
+            x = x,
+            y = y,
+            bw = bw,
+            c = color,
+            a = alpha
+        )
+    };
+    vec![
+        pass(16, glow, "0.22"), // soft outer glow
+        pass(7, glow, "0.55"),  // mid glow
+        pass(2, core, "1.0"),   // crisp bright core line
+        format!(
+            "drawtext=fontfile='{f}':textfile='{t}':fontcolor=white:fontsize={fs}:line_spacing={ls}:x='{x}':y='{y}':shadowcolor=0x{g}@0.55:shadowx=0:shadowy=3",
+            f = font,
+            t = t,
+            fs = fs,
+            ls = ls,
+            x = x,
+            y = y,
+            g = glow
+        ),
+    ]
+}
+
+/// drawtext passes for the in-video TITLE per frame style (0 = plain v1.8.0).
+fn video_title_filters(font: &str, fs: u32, ls: u32, x: &str, y: &str, style: u32, title_color: &str) -> Vec<String> {
+    let t = crate::poster_generator::VTITLE_TXT_TOKEN;
+    match style {
+        1 => video_glow_title_passes(font, fs, ls, x, y, "22D3EE", "67E8F9"), // neon cyan
+        2 => video_glow_title_passes(font, fs, ls, x, y, "C084FC", "E9D5FF"), // neon pink-purple
+        3 => video_glow_title_passes(font, fs, ls, x, y, "3B82F6", "93C5FD"), // neon pink-blue
+        4 => {
+            // double ring (cyan outer + pink inner) like the ON AIR frame
+            let pass =
+                |bw: u32, color: &str, alpha: &str| {
+                    format!(
+                        "drawtext=fontfile='{f}':textfile='{t}':fontcolor=white:fontsize={fs}:line_spacing={ls}:x='{x}':y='{y}':borderw={bw}:bordercolor=0x{c}@{a}",
+                        f = font,
+                        t = t,
+                        fs = fs,
+                        ls = ls,
+                        x = x,
+                        y = y,
+                        bw = bw,
+                        c = color,
+                        a = alpha
+                    )
+                };
+            vec![
+                pass(18, "22D3EE", "0.20"),
+                pass(10, "22D3EE", "0.90"),
+                pass(4, "F472B6", "0.90"),
+                format!(
+                    "drawtext=fontfile='{f}':textfile='{t}':fontcolor=white:fontsize={fs}:line_spacing={ls}:x='{x}':y='{y}':shadowcolor=black@0.7:shadowx=2:shadowy=2",
+                    f = font,
+                    t = t,
+                    fs = fs,
+                    ls = ls,
+                    x = x,
+                    y = y
+                ),
+            ]
+        }
+        5 => {
+            // chunky ribbon: pink glow + strong under-shadow (neon underline)
+            let pass = |bw: u32, color: &str, alpha: &str, shadow: &str| {
+                format!(
+                    "drawtext=fontfile='{f}':textfile='{t}':fontcolor=white:fontsize={fs}:line_spacing={ls}:x='{x}':y='{y}':borderw={bw}:bordercolor=0x{c}@{a}:shadowcolor=0x{s}@0.8:shadowx=0:shadowy=7",
+                    f = font,
+                    t = t,
+                    fs = fs,
+                    ls = ls,
+                    x = x,
+                    y = y,
+                    bw = bw,
+                    c = color,
+                    a = alpha,
+                    s = shadow
+                )
+            };
+            vec![pass(14, "EC4899", "0.25", "F472B6"), pass(5, "F472B6", "0.85", "F472B6")]
+        }
+        _ => vec![format!(
+            "drawtext=fontfile='{f}':textfile='{t}':fontcolor={c}:fontsize={fs}:line_spacing={ls}:x='{x}':y='{y}':box=1:boxcolor=black@0.45:boxborderw=10:shadowcolor=black@0.6:shadowx=1:shadowy=1",
+            f = font,
+            t = t,
+            c = fmt_hex_color(title_color, "FFFFFF"),
+            fs = fs,
+            ls = ls,
+            x = x,
+            y = y
+        )],
+    }
+}
+
+/// drawtext passes for the in-video PART badge per frame style.
+fn video_badge_filters(font: &str, fs: u32, x: &str, y: &str, style: u32, accent: &str) -> Vec<String> {
+    let t = crate::poster_generator::VPART_TXT_TOKEN;
+    let ac = accent.trim_start_matches("0x").trim_start_matches('#');
+    let badge = |box_color: &str, alpha: &str, border: &str, bw: u32, glow: Option<(&str, &str)>| {
+        let mut out = Vec::new();
+        if let Some((g, ga)) = glow {
+            out.push(format!(
+                "drawtext=fontfile='{f}':textfile='{t}':fontcolor=0x0B0B0F:fontsize={fs}:x='{x}':y='{y}':borderw=14:bordercolor=0x{g}@{ga}",
+                f = font,
+                t = t,
+                fs = fs,
+                x = x,
+                y = y,
+                g = g,
+                ga = ga
+            ));
+        }
+        out.push(format!(
+            "drawtext=fontfile='{f}':textfile='{t}':fontcolor=0x0B0B0F:fontsize={fs}:x='{x}':y='{y}':box=1:boxcolor=0x{b}@{a}:boxborderw=10:borderw={bwx}:bordercolor=0x{bd}",
+            f = font,
+            t = t,
+            fs = fs,
+            x = x,
+            y = y,
+            b = box_color,
+            a = alpha,
+            bwx = bw,
+            bd = border
+        ));
+        out
+    };
+    match style {
+        1 => badge("22D3EE", "0.92", "FFFFFF", 3, Some(("E879F9", "0.45"))), // cyan badge, magenta glow
+        2 => badge("EC4899", "0.92", "FFFFFF", 3, Some(("8B5CF6", "0.45"))), // pink badge, purple glow
+        3 => badge("EC4899", "0.92", "FFFFFF", 3, Some(("3B82F6", "0.45"))), // pink badge, blue glow
+        4 => {
+            // double ring, no fill: outer cyan line + inner pink line
+            let ring = |bw: u32, color: &str, alpha: &str| {
+                format!(
+                    "drawtext=fontfile='{f}':textfile='{t}':fontcolor=white:fontsize={fs}:x='{x}':y='{y}':borderw={bw}:bordercolor=0x{c}@{a}:shadowcolor=black@0.7:shadowx=1:shadowy=1",
+                    f = font,
+                    t = t,
+                    fs = fs,
+                    x = x,
+                    y = y,
+                    bw = bw,
+                    c = color,
+                    a = alpha
+                )
+            };
+            vec![ring(12, "22D3EE", "0.35"), ring(8, "22D3EE", "0.95"), ring(3, "F472B6", "0.95")]
+        }
+        5 => badge("0B0B0F", "0.85", ac, 10, Some(("EC4899", "0.5"))), // dark ribbon, neon border
+        _ => badge(ac, "0.92", "0B0B0F", 0, None),                    // plain accent (v1.8.0)
+    }
+}
+
 /// Build the `-filter_complex` graph for one part render.
 ///
 /// `include_audio=false` (2-pass analysis) emits a video-only graph so no
@@ -256,42 +422,47 @@ pub fn build_filter_complex(
         ));
     }
 
-    // ---------- in-video text overlays (v1.6.0, relayout v1.8.0) ----------
-    // Title + "PART NN" burned INTO the video part itself (not only on the
-    // poster cover). v1.8.0 FIX: use the SAME fitted lines/sizes as the
-    // poster card (fit_poster_text_real) instead of re-rendering the raw
-    // one-line title at a fixed larger size — long titles no longer overflow
-    // the frame edges — and stack the badge ABOVE the title block so the two
-    // never overlap.
+    // ---------- in-video text overlays (v1.6.0; relayout v1.8.0; frames+drag v1.9.0) ----------
+    // Title + "PART NN" burned INTO the video part itself. v1.8.0: fitted
+    // lines/sizes shared with the poster card (no more overflowing frames).
+    // v1.9.0: BOTH positions are draggable (center-anchored 0..1 fractions,
+    // hard-clamped so the text can never leave the frame) and the overlay
+    // gets 5 neon stream-overlay frame styles (user reference images:
+    // ON AIR / LIVE neon label frames).
     let mut main_label = "mv".to_string();
     if poster.enabled && (settings.video_title_text || settings.video_part_badge) {
         let font = escape_font_path(font_path);
-        let (w, h) = dims;
         let badge_fs = plan.part_font_size.max(14);
         let title_fs = plan.title_font_size.max(16);
-        let badge_y = ((h as f64 * 0.030).round() as u32).max(8);
-        let title_y = badge_y + ((badge_fs as f64 * 1.62).round() as u32);
+        let ls = ((title_fs as f64 * 0.28).round() as u32).max(2);
+        let (tx, ty) = settings.video_title_pos;
+        let (px, py) = settings.video_part_pos;
+        // center-anchored + frame-safe: even at the drag edge the text stays
+        // fully inside (8 px side / 6 px vertical margin)
+        let title_x = format!("max(8,min(w-text_w-8,{:.4}*w-text_w/2))", clamp_pos(tx));
+        let title_y = format!("max(6,min(h-text_h-6,{:.4}*h-text_h/2))", clamp_pos(ty));
+        let badge_x = format!("max(8,min(w-text_w-8,{:.4}*w-text_w/2))", clamp_pos(px));
+        let badge_y = format!("max(6,min(h-text_h-6,{:.4}*h-text_h/2))", clamp_pos(py));
         let mut layers: Vec<String> = Vec::new();
         if settings.video_part_badge {
-            layers.push(format!(
-                "drawtext=fontfile='{f}':textfile='{t}':fontcolor=0x0B0B0F:fontsize={fs}:x='w-text_w-{m}':y={y}:box=1:boxcolor=0x{ac}@0.92:boxborderw=9",
-                f = font,
-                t = crate::poster_generator::VPART_TXT_TOKEN,
-                ac = poster.accent_color.trim_start_matches("0x").trim_start_matches('#'),
-                fs = badge_fs,
-                m = (w as f64 * 0.035).round().max(16.0),
-                y = badge_y
+            layers.extend(video_badge_filters(
+                &font,
+                badge_fs,
+                &badge_x,
+                &badge_y,
+                settings.video_frame_style,
+                &poster.accent_color,
             ));
         }
         if settings.video_title_text {
-            layers.push(format!(
-                "drawtext=fontfile='{f}':textfile='{t}':fontcolor={c}:fontsize={fs}:line_spacing={ls}:x='(w-text_w)/2':y={y}:box=1:boxcolor=black@0.45:boxborderw=10:shadowcolor=black@0.6:shadowx=1:shadowy=1",
-                f = font,
-                t = crate::poster_generator::VTITLE_TXT_TOKEN,
-                c = fmt_hex_color(&poster.title_color, "FFFFFF"),
-                fs = title_fs,
-                ls = ((title_fs as f64 * 0.28).round() as u32).max(2),
-                y = title_y
+            layers.extend(video_title_filters(
+                &font,
+                title_fs,
+                ls,
+                &title_x,
+                &title_y,
+                settings.video_frame_style,
+                &poster.title_color,
             ));
         }
         if !layers.is_empty() {
@@ -758,24 +929,77 @@ mod tests {
             let w = crate::poster_generator::text_em_width(line) * 1.10 * p.title_font_size as f64;
             assert!(w <= max_w + 0.5, "baris judul muat di frame: {line:?}");
         }
-        // (4) badge berada DI ATAS blok judul (tidak pernah menimpa teks)
+        // (4) badge berada DI ATAS blok judul pada posisi default
         let seg = |token: &str| {
             let a = g.find(token).unwrap();
             let b = g[a..].find("drawtext=").map(|i| a + i).unwrap_or(g.len());
             g[a..b].to_string()
         };
-        let y_of = |segm: &str| -> u32 {
-            let i = segm.find("y=").unwrap();
-            let rest = &segm[i + 2..];
-            let d: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        // v1.9.0: y kini ekspresi draggable `max(6,min(h-text_h-6,FRAC*h-text_h/2))`
+        let yfrac_of = |segm: &str| -> f64 {
+            let i = segm.find("min(h-text_h-6,").unwrap();
+            let rest = &segm[i + "min(h-text_h-6,".len()..];
+            let d: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
             d.parse().unwrap()
         };
         let part_seg = seg(crate::poster_generator::VPART_TXT_TOKEN);
         let title_seg = seg(crate::poster_generator::VTITLE_TXT_TOKEN);
-        assert!(y_of(&part_seg) < y_of(&title_seg), "badge di atas judul");
-        // (5) badge berada di dalam margin kanan frame
-        let m = ((p.dims.w as f64 * 0.035).round() as u32).max(16);
-        assert!(part_seg.contains(&format!("w-text_w-{m}")), "badge rata kanan dengan margin");
+        assert!(yfrac_of(&part_seg) < yfrac_of(&title_seg), "badge default di atas judul");
+        // (5) posisi draggable dengan clamp aman di tepi frame
+        assert!(part_seg.contains("min(w-text_w-8,"), "x badge ter-clamp");
+        assert!(title_seg.contains("max(8,min(w-text_w-8,"), "x judul ter-clamp");
+        assert!(title_seg.contains("min(h-text_h-6,"), "y judul ter-clamp");
+    }
+
+    #[test]
+    fn mv_neon_styles_emit_glow_layers() {
+        let s0 = settings();
+        let p = plan();
+        for style in 1..=5u32 {
+            let mut s = settings();
+            s.video_frame_style = style;
+            let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
+            match style {
+                1 => {
+                    assert!(g.contains("borderw=16") && g.contains("bordercolor=0x22D3EE"), "glow cyan judul");
+                    assert!(g.contains("boxcolor=0x22D3EE@0.92"), "badge cyan solid");
+                    assert!(g.contains("bordercolor=0xE879F9@0.45"), "glow magenta badge");
+                }
+                2 => {
+                    assert!(g.contains("bordercolor=0xC084FC"), "glow ungu judul");
+                    assert!(g.contains("boxcolor=0xEC4899@0.92"), "badge pink solid");
+                }
+                3 => {
+                    assert!(g.contains("bordercolor=0x3B82F6"), "glow biru judul");
+                    assert!(g.contains("bordercolor=0x3B82F6@0.45"), "glow biru badge");
+                }
+                4 => {
+                    assert!(g.contains("bordercolor=0x22D3EE@0.90"), "ring luar cyan");
+                    assert!(g.contains("bordercolor=0xF472B6@0.90"), "ring dalam pink");
+                }
+                5 => {
+                    assert!(g.contains("shadowy=7"), "underline neon ribbon");
+                    assert!(g.contains("bordercolor=0x"), "border neon ribbon");
+                }
+                _ => unreachable!(),
+            }
+            let _ = s0;
+        }
+    }
+
+    #[test]
+    fn mv_extreme_positions_stay_inside_frame() {
+        let mut s = settings();
+        s.video_title_pos = (0.0, 0.0); // pojok kiri atas mentok
+        s.video_part_pos = (1.0, 1.0); // pojok kanan bawah mentok
+        let p = plan();
+        let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
+        // clamp_pos membatasi fraksi 0.02..0.98, dan ekspresi max/min menjaga
+        // teks tetap utuh di dalam frame
+        assert!(g.contains("max(8,min(w-text_w-8,0.0200*w-text_w/2))"), "x judul clamped 0.02");
+        assert!(g.contains("max(6,min(h-text_h-6,0.0200*h-text_h/2))"), "y judul clamped 0.02");
+        assert!(g.contains("max(8,min(w-text_w-8,0.9800*w-text_w/2))"), "x badge clamped 0.98");
+        assert!(g.contains("max(6,min(h-text_h-6,0.9800*h-text_h/2))"), "y badge clamped 0.98");
     }
 
     #[test]

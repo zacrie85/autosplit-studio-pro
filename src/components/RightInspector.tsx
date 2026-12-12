@@ -3,7 +3,15 @@
 
 import { useStore } from "../store";
 import { ipc } from "../ipc";
-import { PRESETS, computeParts, computeTotalBitrateKbps, defaultPosterPositions, type FrameStyle } from "../types";
+import {
+  PRESETS,
+  computeParts,
+  computeTotalBitrateKbps,
+  defaultPosterPositions,
+  VIDEO_FRAME_STYLES,
+  type FrameStyle,
+  type RenderSettings,
+} from "../types";
 import type { ReactNode } from "react";
 import {
   CollapseSection,
@@ -334,6 +342,48 @@ function FramePosterTab() {
             label="Badge PART di dalam video"
             desc="label part warna aksen di pojok kanan atas"
           />
+          <div className="pt-1">
+            <p className="mb-1 text-[10.5px] font-medium text-zinc-400">Frame teks video (v1.9.0)</p>
+            <Select
+              value={String(settings.videoFrameStyle)}
+              onChange={(v) => setSettings({ videoFrameStyle: Number(v) })}
+            >
+              {VIDEO_FRAME_STYLES.map((nama, i) => (
+                <option key={i} value={i}>
+                  {nama}
+                </option>
+              ))}
+            </Select>
+            <p className="mt-1.5 text-[10px] leading-relaxed text-zinc-500">
+              Geser langsung judul / badge di pratinjau video (kiri-kanan-atas-bawah),
+              atau atur presisi dengan slider:
+            </p>
+            <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-1">
+              {([
+                ["Judul X", "videoTitlePos", 0],
+                ["Judul Y", "videoTitlePos", 1],
+                ["Badge X", "videoPartPos", 0],
+                ["Badge Y", "videoPartPos", 1],
+              ] as const).map(([label, key, idx]) => (
+                <label key={`${key}-${idx}`} className="text-[10px] text-zinc-400">
+                  {label}
+                  <input
+                    type="range"
+                    min={2}
+                    max={98}
+                    step={1}
+                    value={Math.round(settings[key][idx] * 100)}
+                    onChange={(e) => {
+                      const next = [...settings[key]] as [number, number];
+                      next[idx] = Number(e.target.value) / 100;
+                      setSettings({ [key]: next } as Partial<RenderSettings>);
+                    }}
+                    className="w-full accent-indigo-400"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
         </div>
       </CollapseSection>
     </div>

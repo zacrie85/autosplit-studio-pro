@@ -443,6 +443,32 @@ export function CenterCanvas() {
     dragRef.current = null;
   };
 
+  // ----- drag posisi judul / badge DI DALAM video (v1.9.0) -----
+  const frameRef = useRef<HTMLDivElement>(null);
+  const vDragRef = useRef<"vtitle" | "vpart" | null>(null);
+  const vDragTo = (kind: "vtitle" | "vpart", clientX: number, clientY: number) => {
+    const r = frameRef.current?.getBoundingClientRect();
+    if (!r || r.width === 0) return;
+    const fx = clampPos((clientX - r.left) / r.width);
+    const fy = clampPos((clientY - r.top) / r.height);
+    setSettings(kind === "vtitle" ? { videoTitlePos: [fx, fy] } : { videoPartPos: [fx, fy] });
+  };
+  const startVDrag = (kind: "vtitle" | "vpart", e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    vDragRef.current = kind;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    vDragTo(kind, e.clientX, e.clientY);
+  };
+  const moveVDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (vDragRef.current) vDragTo(vDragRef.current, e.clientX, e.clientY);
+  };
+  const endVDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (vDragRef.current) {
+      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    }
+    vDragRef.current = null;
+  };
+
   const videoUrl = selected && IS_TAURI ? ipc.videoPreviewUrl(selected.path) : "";
 
   return (
@@ -535,6 +561,7 @@ export function CenterCanvas() {
             // window at the focal %) — sliding the zoom slider moves the crop
             // window LIVE. Blur mode mirrors the ffmpeg blur-background graph.
             <div
+              ref={frameRef}
               className="relative overflow-hidden rounded-lg shadow-panel [container-type:size]"
               style={{ aspectRatio: "9 / 16", height: "min(430px, 62vh)" }}
             >
@@ -578,47 +605,50 @@ export function CenterCanvas() {
                   />
                 </>
               )}
-              {/* v1.8.0: pratinjau teks yang DI-BAKAR ke video (layout sama
-                  dengan overlay ffmpeg: badge di atas, judul fit di bawah) */}
+              {/* v1.9.0: pratinjau teks terbakar — posisi bisa DIGESER langsung
+                  (center-anchored, sama dengan render) + 5 frame neon */}
               {settings.poster.enabled && settings.videoPartBadge && (
                 <div
-                  className="pointer-events-none absolute z-10 max-w-[93%] whitespace-nowrap"
+                  className="absolute z-10 cursor-grab select-none whitespace-nowrap touch-none active:cursor-grabbing"
                   style={{
-                    top: "3%",
-                    right: "3.5%",
+                    left: `${clampPos(settings.videoPartPos[0]) * 100}%`,
+                    top: `${clampPos(settings.videoPartPos[1]) * 100}%`,
+                    transform: "translate(-50%, -50%)",
                     fontSize: `${(fit.part.fontSize / dims.h) * 100}cqh`,
-                    background: `${settings.poster.accentColor}EB`,
-                    color: "#0B0B0F",
-                    padding: "0.22em 0.55em",
-                    borderRadius: "0.3em",
                     fontWeight: 700,
+                    padding: "0.22em 0.55em",
+                    ...videoBadgeStyle(settings.videoFrameStyle, settings.poster.accentColor),
                   }}
+                  title="Geser untuk memindahkan badge PART"
+                  onPointerDown={(e) => startVDrag("vpart", e)}
+                  onPointerMove={moveVDrag}
+                  onPointerUp={endVDrag}
                 >
                   {fit.part.lines.join(" ")}
                 </div>
               )}
               {settings.poster.enabled && settings.videoTitleText && (
                 <div
-                  className="pointer-events-none absolute z-10 flex w-full flex-col items-center"
+                  className="absolute z-10 flex max-w-[94%] -translate-x-1/2 -translate-y-1/2 cursor-grab select-none touch-none flex-col items-center active:cursor-grabbing"
                   style={{
-                    top: `${((0.03 + (fit.part.fontSize * 1.62) / dims.h) * 100).toFixed(2)}%`,
+                    left: `${clampPos(settings.videoTitlePos[0]) * 100}%`,
+                    top: `${clampPos(settings.videoTitlePos[1]) * 100}%`,
                     gap: `${((fit.title.fontSize * 0.28) / dims.h) * 100}cqh`,
-                    padding: "0 6%",
                   }}
+                  title="Geser untuk memindahkan judul"
+                  onPointerDown={(e) => startVDrag("vtitle", e)}
+                  onPointerMove={moveVDrag}
+                  onPointerUp={endVDrag}
                 >
                   {fit.title.lines.map((line, i) => (
                     <span
                       key={i}
-                      className="text-center"
+                      className="text-center whitespace-nowrap"
                       style={{
                         fontSize: `${(fit.title.fontSize / dims.h) * 100}cqh`,
                         lineHeight: 1.28,
-                        background: "rgba(0,0,0,0.45)",
-                        color: settings.poster.titleColor,
                         padding: "0.14em 0.45em",
-                        borderRadius: "0.25em",
-                        textShadow: "1px 1px 2px rgba(0,0,0,0.6)",
-                        maxWidth: "88%",
+                        ...videoTitleStyle(settings.videoFrameStyle, settings.poster.titleColor),
                       }}
                     >
                       {line}
@@ -671,4 +701,62 @@ export function CenterCanvas() {
       </CollapseSection>
     </section>
   );
+}
+
+// v1.9.0: CSS mirror dari 6 style frame teks in-video (harus sinkron dengan
+// video_title_filters / video_badge_filters di src-tauri ffmpeg_builder.rs).
+function videoTitleStyle(style: number, fallbackColor: string): React.CSSProperties {
+  switch (style) {
+    case 1:
+      return {
+        color: "#fff", background: "rgba(11,11,15,0.35)",
+        border: "1.5px solid rgba(103,232,249,0.85)", borderRadius: 6,
+        textShadow: "0 0 4px #22D3EE, 0 0 12px #22D3EE, 0 0 24px rgba(34,211,238,0.7)",
+        boxShadow: "0 0 12px rgba(34,211,238,0.35)",
+      };
+    case 2:
+      return {
+        color: "#fff", background: "rgba(11,11,15,0.35)",
+        border: "1.5px solid rgba(233,213,255,0.85)", borderRadius: 6,
+        textShadow: "0 0 4px #C084FC, 0 0 12px #C084FC, 0 0 24px rgba(192,132,252,0.7)",
+        boxShadow: "0 0 12px rgba(192,132,252,0.35)",
+      };
+    case 3:
+      return {
+        color: "#fff", background: "rgba(11,11,15,0.35)",
+        border: "1.5px solid rgba(147,197,253,0.85)", borderRadius: 6,
+        textShadow: "0 0 4px #3B82F6, 0 0 12px #3B82F6, 0 0 24px rgba(59,130,246,0.7)",
+        boxShadow: "0 0 12px rgba(59,130,246,0.35)",
+      };
+    case 4:
+      return {
+        color: "#fff", background: "rgba(11,11,15,0.4)",
+        border: "2px solid rgba(34,211,238,0.95)", outline: "2px solid rgba(244,114,182,0.95)",
+        outlineOffset: 3, borderRadius: 4, textShadow: "0 1px 2px rgba(0,0,0,0.8)",
+      };
+    case 5:
+      return {
+        color: "#fff", background: "transparent",
+        textShadow: "0 0 5px #EC4899, 0 0 14px #EC4899, 0 6px 0 rgba(244,114,182,0.75)",
+      };
+    default:
+      return { color: fallbackColor, background: "rgba(0,0,0,0.45)", borderRadius: 4, textShadow: "1px 1px 2px rgba(0,0,0,0.6)" };
+  }
+}
+
+function videoBadgeStyle(style: number, accent: string): React.CSSProperties {
+  switch (style) {
+    case 1:
+      return { background: "#22D3EE", color: "#0B0B0F", border: "2px solid rgba(255,255,255,0.9)", borderRadius: 6, boxShadow: "0 0 14px rgba(232,121,249,0.6)" };
+    case 2:
+      return { background: "#EC4899", color: "#0B0B0F", border: "2px solid rgba(255,255,255,0.9)", borderRadius: 6, boxShadow: "0 0 14px rgba(139,92,246,0.6)" };
+    case 3:
+      return { background: "#EC4899", color: "#0B0B0F", border: "2px solid rgba(255,255,255,0.9)", borderRadius: 6, boxShadow: "0 0 14px rgba(59,130,246,0.6)" };
+    case 4:
+      return { background: "transparent", color: "#fff", border: "2px solid rgba(34,211,238,0.95)", outline: "1.5px solid rgba(244,114,182,0.95)", outlineOffset: 2, borderRadius: 4, textShadow: "0 1px 2px rgba(0,0,0,0.8)" };
+    case 5:
+      return { background: "rgba(11,11,15,0.85)", color: "#fff", border: `3px solid ${accent}`, borderRadius: 2, textShadow: "0 0 6px rgba(236,72,153,0.8)" };
+    default:
+      return { background: `${accent}EB`, color: "#0B0B0F", borderRadius: 6 };
+  }
 }

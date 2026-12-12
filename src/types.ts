@@ -3,7 +3,7 @@
 
 /** App version — must match package.json / tauri.conf.json / Cargo.toml.
  *  Shown in the TopBar so users can verify which build they run. */
-export const APP_VERSION = "1.8.0";
+export const APP_VERSION = "1.9.0";
 
 export type SplitMode = "fixedDuration" | "partCount";
 
@@ -92,6 +92,12 @@ export interface RenderSettings {
   videoTitleText: boolean;
   /** v1.6.0: burn a small PART badge into the video part itself. */
   videoPartBadge: boolean;
+  /** v1.9.0: frame style of the in-video overlay — 0 plain + 5 neon presets. */
+  videoFrameStyle: number;
+  /** v1.9.0: draggable in-video title position (0..1, center-anchored). */
+  videoTitlePos: [number, number];
+  /** v1.9.0: draggable in-video PART badge position (0..1, center-anchored). */
+  videoPartPos: [number, number];
   /** v1.6.0: horizontal crop-window center for 9:16 Fill (0..100). */
   cropFocusX: number;
 }
@@ -418,5 +424,18 @@ export const DEFAULT_SETTINGS: RenderSettings = {
   hwForNormal: true,
   videoTitleText: true,
   videoPartBadge: true,
+  videoFrameStyle: 0,
+  videoTitlePos: [0.5, 0.105],
+  videoPartPos: [0.85, 0.047],
   cropFocusX: 50,
 };
+
+/** v1.9.0: nama frame teks di dalam video (indeks = videoFrameStyle). */
+export const VIDEO_FRAME_STYLES = [
+  "Polos (kotak gelap)",
+  "Neon Cyan–Magenta",
+  "Neon Pink–Purple",
+  "Neon Pink–Blue",
+  "Neon Ganda (dua ring)",
+  "Neon Ribbon (tebal)",
+] as const;
