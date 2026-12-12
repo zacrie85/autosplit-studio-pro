@@ -316,6 +316,7 @@ export function CenterCanvas() {
   const dragRef = useRef<"title" | "part" | null>(null);
   const hoverRef = useRef<"title" | "part" | null>(null);
   const [playing, setPlaying] = useState(false);
+  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const loadedFonts = useFontLoader();
   const rafRef = useRef<number>(0);
 
@@ -519,7 +520,7 @@ export function CenterCanvas() {
               type="button"
               className={`chip ${playing ? "bg-emerald-500/20 text-emerald-200" : "bg-indigo-500/20 text-indigo-200"}`}
               onClick={() => setPlaying((p) => !p)}
-              title="Putar video sumber di dalam aplikasi (bug #2)"
+              title={vertical ? "Putar video sumber DI DALAM frame 9:16 (crop mengikuti slider)" : "Putar video sumber di dalam aplikasi (bug #2)"}
             >
               {playing ? <ImageIcon size={11} /> : <Play size={11} />}
               {playing ? "Poster Preview" : "Putar Video"}
@@ -528,7 +529,64 @@ export function CenterCanvas() {
         </div>
 
         <div className="relative mt-2 flex items-center justify-center rounded-xl border border-white/[0.05] bg-black/40 p-4">
-          {playing && videoUrl ? (
+          {playing && videoUrl && vertical ? (
+            // v1.7.0: REAL video playing INSIDE the 9:16 frame.
+            // Fill mode mirrors the ffmpeg crop exactly (cover + horizontal
+            // window at the focal %) — sliding the zoom slider moves the crop
+            // window LIVE. Blur mode mirrors the ffmpeg blur-background graph.
+            <div
+              className="relative overflow-hidden rounded-lg shadow-panel"
+              style={{ aspectRatio: "9 / 16", height: "min(430px, 62vh)" }}
+            >
+              {settings.aspect === "verticalFill" ? (
+                <video
+                  key={selected?.id}
+                  src={videoUrl}
+                  controls
+                  autoPlay
+                  loop
+                  className="absolute inset-0 h-full w-full bg-black"
+                  style={{ objectFit: "cover", objectPosition: `${Math.min(100, Math.max(0, settings.cropFocusX))}% 50%` }}
+                />
+              ) : (
+                <>
+                  <video
+                    ref={bgVideoRef}
+                    key={selected?.id}
+                    src={videoUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    className="absolute inset-0 h-full w-full"
+                    style={{ objectFit: "cover", filter: "blur(24px) brightness(0.85)", transform: "scale(1.15)" }}
+                  />
+                  <video
+                    key={`${selected?.id}-fg`}
+                    src={videoUrl}
+                    controls
+                    autoPlay
+                    loop
+                    className="absolute inset-0 h-full w-full bg-black"
+                    style={{ objectFit: "contain" }}
+                    onTimeUpdate={(e) => {
+                      const bg = bgVideoRef.current;
+                      if (bg && Math.abs(bg.currentTime - e.currentTarget.currentTime) > 0.35) {
+                        bg.currentTime = e.currentTarget.currentTime;
+                      }
+                    }}
+                  />
+                </>
+              )}
+              <div className="pointer-events-none absolute left-2 top-2 z-10">
+                <span className="chip bg-black/75 text-indigo-200">
+                  {settings.aspect === "verticalFill"
+                    ? `Fokus ${Math.round(settings.cropFocusX)}% — pratinjau langsung`
+                    : "9:16 Blur BG — pratinjau langsung"}
+                </span>
+              </div>
+            </div>
+          ) : playing && videoUrl ? (
             <video
               key={selected?.id}
               src={videoUrl}

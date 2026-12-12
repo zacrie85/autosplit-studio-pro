@@ -1,6 +1,6 @@
 [package]
 name = "autosplit-studio-pro"
-version = "1.6.0"
+version = "1.7.0"
 description = "AutoSplit Studio Pro — batch video splitter & auto-poster renderer"
 authors = ["AutoSplit Studio"]
 edition = "2021"
