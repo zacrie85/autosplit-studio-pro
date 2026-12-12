@@ -93,6 +93,25 @@ pub enum AspectMode {
     Original,
     /// 9:16 vertical with auto-blur background from the video itself.
     VerticalBlur,
+    /// 9:16 vertical that CROPS the source to fill the whole canvas
+    /// (no blur bars) — the horizontal crop window follows `crop_focus_x`.
+    VerticalFill,
+}
+
+/// How the poster intro animates between the TITLE phase and the PART phase.
+/// Viral style: ONE continuous motion so the two frames "menyatu".
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CardStyle {
+    /// Old behaviour: single static card, title AND part label visible at once.
+    #[default]
+    Classic,
+    /// Continuous zoom-through: title first, camera keeps zooming into the
+    /// same poster image, then the PART label appears (seamless, viral).
+    ZoomThrough,
+    /// Continuous Ken Burns + title slides out left, part label slides in
+    /// from the right at the midpoint.
+    SlideSwap,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -139,6 +158,19 @@ pub struct PosterSettings {
     pub auto_extract_frame: bool,
     /// Fixed timestamp (seconds) used when `auto_extract_frame` is false.
     pub frame_timestamp_sec: f64,
+    /// ONE poster for every part of the video (v1.6.0): the frame is chosen
+    /// by scanning `poster_scan_*` for the most poster-worthy scene.
+    #[serde(default = "default_true")]
+    pub shared_poster: bool,
+    /// Scan window start (seconds from video start) for the shared poster.
+    #[serde(default = "default_scan_start")]
+    pub poster_scan_start_sec: f64,
+    /// Scan window end (seconds) for the shared poster.
+    #[serde(default = "default_scan_end")]
+    pub poster_scan_end_sec: f64,
+    /// Card animation style (v1.6.0): classic / zoom-through / slide-swap.
+    #[serde(default)]
+    pub card_style: CardStyle,
     /// Slow-zoom (Ken Burns) effect on the poster background.
     pub ken_burns: bool,
     /// Hex colors without '#', e.g. "FFFFFF".
@@ -164,11 +196,25 @@ impl Default for PosterSettings {
             part_label_prefix: "PART".into(),
             auto_extract_frame: true,
             frame_timestamp_sec: 1.0,
+            shared_poster: true,
+            poster_scan_start_sec: default_scan_start(),
+            poster_scan_end_sec: default_scan_end(),
+            card_style: CardStyle::ZoomThrough,
             ken_burns: true,
             title_color: "FFFFFF".into(),
             accent_color: "818CF8".into(),
         }
     }
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_scan_start() -> f64 {
+    5.0
+}
+fn default_scan_end() -> f64 {
+    30.0
 }
 
 /// Vertical-composition defaults (center anchors, 9:16 720x1280 look).
@@ -199,6 +245,20 @@ pub struct RenderSettings {
     pub nvenc_for_capped: bool,
     /// Prefer hardware encoders (nvenc/amf/qsv/videotoolbox) for "Normal" presets.
     pub hw_for_normal: bool,
+    /// Burn the (small) title text INTO the video part itself, not only on
+    /// the poster cover (v1.6.0).
+    #[serde(default = "default_true")]
+    pub video_title_text: bool,
+    /// Burn a small "PART NN" badge into the video part itself (v1.6.0).
+    #[serde(default = "default_true")]
+    pub video_part_badge: bool,
+    /// Horizontal crop-window center for VerticalFill, 0..100 (%). 50 = center.
+    #[serde(default = "default_crop_focus")]
+    pub crop_focus_x: f64,
+}
+
+fn default_crop_focus() -> f64 {
+    50.0
 }
 
 impl Default for RenderSettings {
@@ -214,6 +274,9 @@ impl Default for RenderSettings {
             fade_duration_sec: 0.4,
             nvenc_for_capped: false,
             hw_for_normal: true,
+            video_title_text: true,
+            video_part_badge: true,
+            crop_focus_x: 50.0,
         }
     }
 }

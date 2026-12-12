@@ -466,12 +466,13 @@ export function CenterCanvas() {
               options={[
                 { value: "original", label: "16:9 Original" },
                 { value: "verticalBlur", label: "9:16 Blur BG" },
+                { value: "verticalFill", label: "9:16 Fill" },
               ]}
               value={settings.aspect}
               onChange={(v) => {
                 setSettings({ aspect: v });
                 // reset text positions to the new composition's defaults
-                const d = defaultPosterPositions(v === "verticalBlur");
+                const d = defaultPosterPositions(v === "verticalBlur" || v === "verticalFill");
                 setPoster({ titlePosX: d.title.x, titlePosY: d.title.y, partPosX: d.part.x, partPosY: d.part.y });
               }}
             />
@@ -486,6 +487,20 @@ export function CenterCanvas() {
               ]}
               value={safeZone}
               onChange={(v) => setSafeZone(v)}
+            />
+          </div>
+          <div className={settings.aspect === "verticalFill" ? "w-56" : "pointer-events-none w-56 opacity-40"}>
+            <label className="block text-[11px] font-medium text-zinc-400">
+              Pusat Zoom (Kiri ↔ Kanan) — {Math.round(settings.cropFocusX)}%
+            </label>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={settings.cropFocusX}
+              onChange={(e) => setSettings({ cropFocusX: Number(e.target.value) })}
+              className="mt-1 w-full accent-indigo-400"
             />
           </div>
           <div className="w-56">

@@ -246,6 +246,7 @@ pub const PART_TXT_TOKEN: &str = "{{PART_TXT}}";
 pub const PART2_TXT_TOKEN: &str = "{{PART2_TXT}}";
 
 /// One text layer on the poster.
+#[derive(Clone, Debug)]
 pub struct TextLayer {
     /// 1 or 2 lines; each renders as its own centered drawtext.
     pub lines: Vec<String>,
@@ -255,6 +256,18 @@ pub struct TextLayer {
     pub pos_x: f64,
     pub pos_y: f64,
     pub style: FrameStyle,
+    /// Optional visibility window in SECONDS on the card timeline. `None` =
+    /// always visible (Classic single-card behaviour).
+    pub phase_window: Option<(f64, f64)>,
+    /// Slide-swap split point (seconds): title slides OUT to the left before
+    /// this moment, the part label slides IN from the right after it.
+    pub slide_at: Option<f64>,
+}
+
+impl TextLayer {
+    pub fn new(lines: Vec<String>, font_size: u32, color: String, pos_x: f64, pos_y: f64, style: FrameStyle) -> Self {
+        Self { lines, font_size, color, pos_x, pos_y, style, phase_window: None, slide_at: None }
+    }
 }
 
 fn drawtext_layer(
@@ -444,6 +457,56 @@ pub struct PosterChainParams<'a> {
     pub part: TextLayer,
     pub accent_color: &'a str,
     pub out_label: &'a str,
+    /// Card animation style (v1.6.0): classic / zoom-through / slide-swap.
+    pub card_style: crate::types::CardStyle,
+    /// Horizontal crop-window center of the FILL crop (0..1, 0.5 = center).
+    /// Applied to the card background so the cover matches the video framing.
+    pub focus_x: f64,
+}
+
+/// Append visibility-window / slide expressions to every text fragment.
+/// drawtext gets `enable` + a text `alpha` crossfade; drawbox (ribbon bands)
+/// gets `enable` only. The slide shift is injected INSIDE the `x='...'` expr.
+fn apply_phase(frags: Vec<String>, layer: &TextLayer) -> Vec<String> {
+    let (win, slide) = match (layer.phase_window, layer.slide_at) {
+        (None, None) => return frags,
+        (w, s) => (w, s),
+    };
+    frags
+        .into_iter()
+        .map(|f| {
+            let mut f = f;
+            if f.starts_with("drawtext") {
+                if let Some(pos) = f.find("x='") {
+                    let after = pos + 3;
+                    let end = f[after..].find("'").map(|e| after + e).unwrap_or(after);
+                    let base = f[after..end].to_string();
+                    if let Some(s) = slide {
+                        // title: slides left in the 0.4 s before the split;
+                        // part: enters from the right across 0.4 s after it
+                        let shifted = if layer.phase_window == Some((0.0, s)) {
+                            format!("x='({base})-clip((t-{sm})/0.4,0,1)*w*2.6'", sm = fmt_secs(s - 0.4))
+                        } else {
+                            format!("x='({base})+(1-clip((t-{s})/0.4,0,1))*w*2.6'", s = fmt_secs(s))
+                        };
+                        f.replace_range(pos..end + 1, &shifted);
+                    }
+                }
+                if let Some((a, b)) = win {
+                    f.push_str(&format!(
+                        ":enable='between(t,{a},{b})':alpha='clip(min((t-{a})/0.25,({b}-t)/0.25),0,1)'",
+                        a = fmt_secs(a),
+                        b = fmt_secs(b)
+                    ));
+                }
+            } else if f.starts_with("drawbox") {
+                if let Some((a, b)) = win {
+                    f.push_str(&format!(":enable='between(t,{a},{b})'", a = fmt_secs(a), b = fmt_secs(b)));
+                }
+            }
+            f
+        })
+        .collect()
 }
 
 /// Build the full poster chain: cover image -> (Ken Burns) -> frame style
@@ -460,10 +523,12 @@ pub struct PosterChainParams<'a> {
 pub fn build_poster_video_chain(p: &PosterChainParams) -> String {
     let (w, h) = p.dims;
     let frames = (p.poster_duration * p.fps as f64).ceil().max(1.0) as u32;
+    let fx = p.focus_x.clamp(0.0, 1.0);
     let cover = format!(
-        "scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
+        "scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}:x='(iw-{w})*{fx:.4}'",
         w = w,
-        h = h
+        h = h,
+        fx = fx
     );
     let rate = if p.ken_burns {
         format!("{:.5}", 0.18 / frames as f64)
@@ -486,9 +551,27 @@ pub fn build_poster_video_chain(p: &PosterChainParams) -> String {
     );
     let font = escape_font_path(p.font_path);
     let accent_c = fmt_hex_color(p.accent_color, "818CF8");
+    // Phase split for the seamless (viral) cards: the SAME continuous zoom
+    // spans the whole card; only the text layers swap at `split`.
+    let split = p.poster_duration * 0.5;
+    let mut title = p.title.clone();
+    let mut part = p.part.clone();
+    match p.card_style {
+        crate::types::CardStyle::Classic => {}
+        crate::types::CardStyle::ZoomThrough => {
+            title.phase_window = Some((0.0, split + 0.2));
+            part.phase_window = Some((split - 0.2, p.poster_duration));
+        }
+        crate::types::CardStyle::SlideSwap => {
+            title.phase_window = Some((0.0, split));
+            part.phase_window = Some((split, p.poster_duration));
+            title.slide_at = Some(split);
+            part.slide_at = Some(split);
+        }
+    }
     let mut filters: Vec<String> = Vec::new();
-    filters.extend(layer_filters(&p.title, true, &font, p.dims, p.vertical, &accent_c));
-    filters.extend(layer_filters(&p.part, false, &font, p.dims, p.vertical, &accent_c));
+    filters.extend(apply_phase(layer_filters(&title, true, &font, p.dims, p.vertical, &accent_c), &title));
+    filters.extend(apply_phase(layer_filters(&part, false, &font, p.dims, p.vertical, &accent_c), &part));
     filters.push("format=yuv420p".to_string());
     filters.push("setsar=1".to_string());
     filters.push("settb=AVTB".to_string());
@@ -504,6 +587,58 @@ pub fn build_poster_video_chain(p: &PosterChainParams) -> String {
     )
 }
 
+// ---------------------------------------------------------------------------
+// Shared-poster scene scoring (v1.6.0)
+// ---------------------------------------------------------------------------
+
+/// Score one `w x h` grayscale frame (raw bytes, row-major) for poster
+/// suitability: gradient sharpness x exposure (gaussian around mid luma)
+/// with a contrast bonus. Deterministic — mirrors nothing, decides alone.
+pub fn score_gray_frame(buf: &[u8], w: usize, h: usize) -> f64 {
+    if w < 3 || h < 3 || buf.len() < w * h {
+        return 0.0;
+    }
+    let at = |x: usize, y: usize| buf[y * w + x] as f64;
+    let n = (w * h) as f64;
+    let mut mean = 0.0;
+    for y in 0..h {
+        for x in 0..w {
+            mean += at(x, y);
+        }
+    }
+    mean /= n;
+    let mut grad_sum = 0.0;
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let gx = (at(x + 1, y) - at(x - 1, y)).abs();
+            let gy = (at(x, y + 1) - at(x, y - 1)).abs();
+            grad_sum += gx + gy;
+        }
+    }
+    let sharpness = grad_sum / (((w - 2) * (h - 2)) as f64) / 255.0;
+    let m = (mean / 255.0).clamp(0.0, 1.0);
+    let exposure = (-(m - 0.46).powi(2) / (2.0 * 0.22_f64.powi(2))).exp();
+    let mut var = 0.0;
+    for y in 0..h {
+        for x in 0..w {
+            let d = at(x, y) - mean;
+            var += d * d;
+        }
+    }
+    let sd = (var / n).sqrt() / 255.0;
+    let contrast = (sd / 0.22).clamp(0.0, 1.0);
+    (sharpness * 3.0 + 0.05) * exposure * (0.6 + 0.4 * contrast)
+}
+
+/// Clamp the configured scan window to the real video duration.
+/// Returns `(start, end)` with `end >= start + 0.5`.
+pub fn scan_window(job_dur: f64, start: f64, end: f64) -> (f64, f64) {
+    let dur = job_dur.max(0.0);
+    let s = start.max(0.0).min(dur);
+    let e = end.max(s + 0.5).min(dur.max(s + 0.5));
+    (s, e)
+}
+
 /// Dummy silent audio track injected under the static poster (anti-bug rule:
 /// merging an image with no audio stream causes `xfade`/mux stream errors).
 pub fn anullsrc_input_args(poster_duration: f64) -> Vec<String> {
@@ -517,15 +652,15 @@ pub fn anullsrc_input_args(poster_duration: f64) -> Vec<String> {
     ]
 }
 
-/// Does the poster intro use the 9:16 blurred-background canvas?
+/// Does the poster intro use the 9:16 canvas (blurred bg OR full-crop fill)?
 pub fn is_vertical(aspect: AspectMode) -> bool {
-    matches!(aspect, AspectMode::VerticalBlur)
+    matches!(aspect, AspectMode::VerticalBlur | AspectMode::VerticalFill)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::SplitMode;
+    use crate::types::{CardStyle, SplitMode};
 
     fn job(dur: f64) -> VideoJob {
         VideoJob {
@@ -538,6 +673,32 @@ mod tests {
             fps: 30.0,
             has_audio: true,
         }
+    }
+
+    #[test]
+    fn scene_scoring_prefers_sharp_well_exposed() {
+        let (w, h) = (64usize, 36usize);
+        let mut flat = vec![128u8; w * h]; // evenly lit, NO detail
+        let mut busy = vec![90u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                busy[y * w + x] = if (x / 3) % 2 == 0 { 170 } else { 60 }; // sharp stripes
+            }
+        }
+        let mut dark = vec![12u8; w * h]; // under-exposed
+        dark[..100].fill(200);
+        assert!(score_gray_frame(&busy, w, h) > score_gray_frame(&flat, w, h));
+        assert!(score_gray_frame(&busy, w, h) > score_gray_frame(&dark, w, h));
+        assert_eq!(score_gray_frame(&[0u8; 10], 64, 36), 0.0); // short buffer
+    }
+
+    #[test]
+    fn scan_window_clamps() {
+        let (s, e) = scan_window(12.0, 5.0, 30.0);
+        assert_eq!((s, e), (5.0, 12.0));
+        let (s, e) = scan_window(3.0, 5.0, 30.0);
+        assert_eq!((s, e), (3.0, 3.5));
+        assert_eq!(scan_window(0.0, 5.0, 30.0), (0.0, 0.5));
     }
 
     #[test]
@@ -567,6 +728,8 @@ mod tests {
             pos_x: 0.5,
             pos_y: 0.2,
             style,
+            phase_window: None,
+            slide_at: None,
         }
     }
 
@@ -584,6 +747,8 @@ mod tests {
             part: layer(23, FrameStyle::GlassBox),
             accent_color: "#818CF8",
             out_label: "pv",
+            card_style: CardStyle::ZoomThrough,
+            focus_x: 0.5,
         };
         let chain = build_poster_video_chain(&p);
         assert!(chain.starts_with("[1:v]"));
@@ -611,6 +776,8 @@ mod tests {
                 part: layer(23, style),
                 accent_color: "#34D399",
                 out_label: "pv",
+                card_style: CardStyle::Classic,
+                focus_x: 0.5,
             };
             let chain = build_poster_video_chain(&p);
             assert!(chain.contains("drawtext="), "{:?} missing drawtext", style);
@@ -633,6 +800,8 @@ mod tests {
             part: layer(20, FrameStyle::None),
             accent_color: "#818CF8",
             out_label: "pv",
+            card_style: CardStyle::Classic,
+            focus_x: 0.5,
         };
         let chain = build_poster_video_chain(&p);
         assert!(chain.contains(TITLE_TXT_TOKEN), "line 1 token");

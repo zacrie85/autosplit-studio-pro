@@ -18,8 +18,8 @@ use crate::poster_generator::{
     max_width_frac, min_font_size, poster_layout, TextLayer,
 };
 use crate::presets::{estimate_vbr_kbps, get_preset, video_bitrate_kbps};
-use crate::sanitize::{fmt_hex_color, fmt_secs};
-use crate::types::{AspectMode, ExportPresetId, RenderSettings, VideoJob};
+use crate::sanitize::{escape_font_path, fmt_hex_color, fmt_secs};
+use crate::types::{AspectMode, CardStyle, ExportPresetId, RenderSettings, VideoJob};
 
 /// Even-number helper: FFmpeg encoders require even dimensions.
 pub fn even(n: u32) -> u32 {
@@ -36,7 +36,7 @@ pub struct TargetDims {
 /// * Original  → source aspect, height clamped to the preset cap (no upscale).
 /// * Vertical  → 9:16 canvas (1080x1920 / 720x1280 / 270x480).
 pub fn compute_target_dims(aspect: AspectMode, preset_height: u32, src_w: u32, src_h: u32) -> TargetDims {
-    let vertical = is_vertical(aspect);
+    let vertical = matches!(aspect, AspectMode::VerticalBlur | AspectMode::VerticalFill);
     if vertical {
         let w = even(preset_height);
         let h = even(w * 16 / 9);
@@ -176,22 +176,22 @@ pub fn build_filter_complex(
 
     // ---------- poster intro (video) ----------
     if poster.enabled {
-        let title_layer = TextLayer {
-            lines: plan.title_lines.clone(),
-            font_size: plan.title_font_size,
-            color: fmt_hex_color(&poster.title_color, "FFFFFF"),
-            pos_x: plan.title_pos.0,
-            pos_y: plan.title_pos.1,
-            style: poster.title_frame_style,
-        };
-        let part_layer = TextLayer {
-            lines: plan.part_lines.clone(),
-            font_size: plan.part_font_size,
-            color: fmt_hex_color(&poster.accent_color, "818CF8"),
-            pos_x: plan.part_pos.0,
-            pos_y: plan.part_pos.1,
-            style: poster.frame_style,
-        };
+        let title_layer = TextLayer::new(
+            plan.title_lines.clone(),
+            plan.title_font_size,
+            fmt_hex_color(&poster.title_color, "FFFFFF"),
+            plan.title_pos.0,
+            plan.title_pos.1,
+            poster.title_frame_style,
+        );
+        let part_layer = TextLayer::new(
+            plan.part_lines.clone(),
+            plan.part_font_size,
+            fmt_hex_color(&poster.accent_color, "818CF8"),
+            plan.part_pos.0,
+            plan.part_pos.1,
+            poster.frame_style,
+        );
         chains.push(build_poster_video_chain(&crate::poster_generator::PosterChainParams {
             input_index: INPUTS.frame,
             dims,
@@ -204,6 +204,8 @@ pub fn build_filter_complex(
             part: part_layer,
             accent_color: &poster.accent_color,
             out_label: "pv",
+            card_style: poster.card_style,
+            focus_x: (settings.crop_focus_x / 100.0).clamp(0.0, 1.0),
         }));
     }
 
@@ -214,7 +216,20 @@ pub fn build_filter_complex(
         "setpts=PTS-STARTPTS,settb=AVTB,fps={fps},format=yuv420p,setsar=1",
         fps = fps
     );
-    if vertical {
+    if vertical && settings.aspect == AspectMode::VerticalFill {
+        // FULL-CROP fill (v1.6.0): scale to cover, then crop a 9:16 window
+        // whose horizontal center follows the user slider (0..100, 50=center).
+        let (w, h) = dims;
+        let fx = (settings.crop_focus_x / 100.0).clamp(0.0, 1.0);
+        chains.push(format!(
+            "[{i}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}:x='(iw-{w})*{fx:.4}',{norm}[mv]",
+            i = INPUTS.part,
+            w = w,
+            h = h,
+            fx = fx,
+            norm = normalize
+        ));
+    } else if vertical {
         let (w, h) = dims;
         chains.push(format!(
             "[{i}:v]split=2[bga][fga];\
@@ -234,6 +249,44 @@ pub fn build_filter_complex(
             h = dims.1,
             norm = normalize
         ));
+    }
+
+    // ---------- in-video text overlays (v1.6.0) ----------
+    // Title + "PART NN" burned INTO the video part itself (not only on the
+    // poster cover). Requires the poster text files (same tokens as the card).
+    let mut main_label = "mv".to_string();
+    if poster.enabled && (settings.video_title_text || settings.video_part_badge) {
+        let font = escape_font_path(font_path);
+        let (w, h) = dims;
+        let y = (h as f64 * 0.045).round() as u32;
+        let mut layers: Vec<String> = Vec::new();
+        if settings.video_title_text {
+            let fs = ((h as f64 * 0.034).round() as u32).max(16);
+            layers.push(format!(
+                "drawtext=fontfile='{f}':textfile='{t}':fontcolor={c}:fontsize={fs}:x='(w-text_w)/2':y={y}:box=1:boxcolor=black@0.45:boxborderw=10:shadowcolor=black@0.6:shadowx=1:shadowy=1",
+                f = font,
+                t = crate::poster_generator::TITLE_TXT_TOKEN,
+                c = fmt_hex_color(&poster.title_color, "FFFFFF"),
+                fs = fs,
+                y = y
+            ));
+        }
+        if settings.video_part_badge {
+            let fs = ((h as f64 * 0.028).round() as u32).max(14);
+            layers.push(format!(
+                "drawtext=fontfile='{f}':textfile='{t}':fontcolor=0x0B0B0F:fontsize={fs}:x='w-text_w-{m}':y={y}:box=1:boxcolor=0x{ac}@0.92:boxborderw=9",
+                f = font,
+                t = crate::poster_generator::PART_TXT_TOKEN,
+                ac = poster.accent_color.trim_start_matches("0x").trim_start_matches('#'),
+                fs = fs,
+                m = (w as f64 * 0.035).round().max(16.0),
+                y = y
+            ));
+        }
+        if !layers.is_empty() {
+            chains.push(format!("[mv]{layers}[mvt]", layers = layers.join(",")));
+            main_label = "mvt".to_string();
+        }
     }
 
     // ---------- audio ----------
@@ -275,7 +328,8 @@ pub fn build_filter_complex(
     // ---------- video xfade (poster -> main) ----------
     if poster.enabled {
         chains.push(format!(
-            "[pv][mv]xfade=transition={t}:duration={td}:offset={off}[xf0]",
+            "[pv]{ml}xfade=transition={t}:duration={td}:offset={off}[xf0]",
+            ml = format!("[{}]", main_label),
             t = poster.transition.xfade_name(),
             td = fmt_secs(td),
             off = fmt_secs((pd - td).max(0.05))
@@ -283,7 +337,7 @@ pub fn build_filter_complex(
     }
 
     // ---------- global fades ----------
-    let video_label = if poster.enabled { "xf0" } else { "mv" };
+    let video_label = if poster.enabled { "xf0" } else { &main_label };
     if settings.fade_in_out {
         let out_start = (total - fade_d).max(0.0);
         chains.push(format!(
@@ -569,6 +623,25 @@ pub const HW_ENCODER_PRIORITY: [&str; 4] =
     ["h264_nvenc", "h264_amf", "h264_qsv", "h264_videotoolbox"];
 
 /// Pick the first available hardware encoder from `ffmpeg -encoders` output.
+/// Arguments for streaming small grayscale candidate frames from the
+/// shared-poster scan window (5-30 s by default) over stdout as rawvideo.
+pub fn build_scan_scene_args(input: &str, start_sec: f64, end_sec: f64, rate: f64) -> Vec<String> {
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(), "error".into(),
+        "-nostdin".into(),
+        "-y".into(),
+        "-ss".into(), fmt_secs(start_sec.max(0.0)),
+        "-to".into(), fmt_secs(end_sec),
+        "-i".into(), input.into(),
+        "-vf".into(),
+        format!("fps={r},scale=64:36,format=gray", r = fmt_secs(rate)),
+        "-map".into(), "0:v:0".into(),
+        "-f".into(), "rawvideo".into(),
+        "pipe:1".into(),
+    ]
+}
+
 pub fn pick_hw_encoder(encoders_output: &str) -> Option<String> {
     HW_ENCODER_PRIORITY
         .iter()
@@ -637,7 +710,9 @@ mod tests {
         let s = settings();
         let g = build_filter_complex(true, &p, &s, "C\\:/fonts/Cinzel-Bold.ttf", 30, true);
         assert!(g.contains("anullsrc") == false); // anullsrc lives in inputs, not graph
-        assert!(g.contains("[pv][mv]xfade=transition=fade"));
+        // v1.6.0: in-video title/badge overlays rename the main video label
+        assert!(g.contains("[mv]drawtext="), "in-video overlays on main video");
+        assert!(g.contains("[pv][mvt]xfade=transition=fade"));
         assert!(g.contains("acrossfade="));
         assert!(g.contains("aresample=44100"));
         assert!(g.contains("format=yuv420p"));

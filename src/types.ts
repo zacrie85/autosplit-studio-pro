@@ -3,7 +3,7 @@
 
 /** App version — must match package.json / tauri.conf.json / Cargo.toml.
  *  Shown in the TopBar so users can verify which build they run. */
-export const APP_VERSION = "1.5.0";
+export const APP_VERSION = "1.6.0";
 
 export type SplitMode = "fixedDuration" | "partCount";
 
@@ -22,7 +22,7 @@ export type PosterTransition =
   | "zoomIn"
   | "slideUp";
 
-export type AspectMode = "original" | "verticalBlur";
+export type AspectMode = "original" | "verticalBlur" | "verticalFill";
 
 export type ExportPresetId = "p720Max50" | "p270Normal" | "p1080Max70" | "p1080Normal";
 
@@ -43,6 +43,10 @@ export interface SplitConfig {
   partCount: number;
 }
 
+/** How the poster intro animates between the title phase and the part phase.
+ *  Viral style = ONE continuous motion so the two frames "menyatu". */
+export type CardStyle = "classic" | "zoomThrough" | "slideSwap";
+
 export interface PosterSettings {
   enabled: boolean;
   durationSec: number; // 2 | 2.5 | 3
@@ -61,6 +65,13 @@ export interface PosterSettings {
   partLabelPrefix: string;
   autoExtractFrame: boolean;
   frameTimestampSec: number;
+  /** v1.6.0: ONE poster for every part of the video. */
+  sharedPoster: boolean;
+  /** v1.6.0 scan window (seconds) for picking the best poster scene. */
+  posterScanStartSec: number;
+  posterScanEndSec: number;
+  /** v1.6.0 card animation style. */
+  cardStyle: CardStyle;
   kenBurns: boolean;
   titleColor: string;
   accentColor: string;
@@ -77,6 +88,12 @@ export interface RenderSettings {
   fadeDurationSec: number;
   nvencForCapped: boolean;
   hwForNormal: boolean;
+  /** v1.6.0: burn the title into the video part itself. */
+  videoTitleText: boolean;
+  /** v1.6.0: burn a small PART badge into the video part itself. */
+  videoPartBadge: boolean;
+  /** v1.6.0: horizontal crop-window center for 9:16 Fill (0..100). */
+  cropFocusX: number;
 }
 
 export interface QueueEvent {
@@ -242,7 +259,7 @@ export function computeTargetDims(
   srcH: number,
 ): { w: number; h: number; vertical: boolean } {
   const even = (n: number) => n - (n % 2);
-  if (aspect === "verticalBlur") {
+  if (aspect === "verticalBlur" || aspect === "verticalFill") {
     const w = even(presetHeight);
     return { w, h: even((w * 16) / 9), vertical: true };
   }
@@ -385,6 +402,10 @@ export const DEFAULT_SETTINGS: RenderSettings = {
     partLabelPrefix: "PART",
     autoExtractFrame: true,
     frameTimestampSec: 1,
+    sharedPoster: true,
+    posterScanStartSec: 5,
+    posterScanEndSec: 30,
+    cardStyle: "zoomThrough",
     kenBurns: true,
     titleColor: "#FFFFFF",
     accentColor: "#818CF8",
@@ -395,4 +416,7 @@ export const DEFAULT_SETTINGS: RenderSettings = {
   fadeDurationSec: 0.4,
   nvencForCapped: false,
   hwForNormal: true,
+  videoTitleText: true,
+  videoPartBadge: true,
+  cropFocusX: 50,
 };

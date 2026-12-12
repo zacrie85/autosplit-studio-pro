@@ -419,6 +419,40 @@ async fn render_video(
     )
     .ok();
 
+    // ---------- shared poster (v1.6.0): ONE frame for every part ----------
+    let shared_frame: Option<(f64, PathBuf)> = if settings.poster.enabled && settings.poster.shared_poster {
+        match pick_shared_poster(&ffmpeg, &job, &settings, &work_dir, &cancelled).await {
+            Ok((ts, path)) => {
+                app.emit(
+                    QUEUE_EVENT,
+                    QueueEvent::new(
+                        "log",
+                        Some(&job),
+                        video_index,
+                        0,
+                        spans.len(),
+                        0.0,
+                        aggregate.overall(),
+                        &format!("Poster bersama dipilih: adegan pada detik {:.1} (pemindaian {:.0}-{:.0} dtk)", ts, settings.poster.poster_scan_start_sec, settings.poster.poster_scan_end_sec),
+                        "",
+                    ),
+                )
+                .ok();
+                Some((ts, path))
+            }
+            Err(e) => {
+                app.emit(
+                    QUEUE_EVENT,
+                    QueueEvent::new("log", Some(&job), video_index, 0, spans.len(), 0.0, aggregate.overall(), &format!("Pemindaian poster bersama gagal ({e}) — pakai frame per-part"), ""),
+                )
+                .ok();
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let mut handles = Vec::new();
     for span in &spans {
         let Ok(permit) = part_sem.clone().acquire_owned().await else { break };
@@ -438,6 +472,7 @@ async fn render_video(
             work_dir.clone(),
             font_rel.clone(),
             output_dir.clone(),
+            shared_frame.clone(),
             aggregate.clone(),
             cancelled.clone(),
             children.clone(),
@@ -490,6 +525,9 @@ async fn render_part(
     work_dir: PathBuf,
     font_rel: String,
     output_dir: PathBuf,
+    /// v1.6.0 shared poster: (chosen timestamp, extracted PNG path) reused by
+    /// every part of this video when `poster.shared_poster` is on.
+    shared_frame: Option<(f64, PathBuf)>,
     aggregate: Arc<Aggregate>,
     cancelled: Arc<AtomicBool>,
     children: Arc<AsyncMutex<Vec<(String, Arc<AsyncMutex<Child>>)>>>,
@@ -516,7 +554,10 @@ async fn render_part(
     )
     .ok();
 
-    let plan = plan_part(&job, video_index, part_index, span.start_sec, span.duration_sec, &settings, fps);
+    let mut plan = plan_part(&job, video_index, part_index, span.start_sec, span.duration_sec, &settings, fps);
+    if let Some((ts, _)) = &shared_frame {
+        plan.frame_ts = *ts;
+    }
     let preset = get_preset(settings.preset);
     let final_name = format!(
         "[{:03}]_{}_Part_{:02}.mp4",
@@ -533,11 +574,17 @@ async fn render_part(
     ));
 
     let tmp = std::env::temp_dir();
-    let frame_png = tmp.join(format!(
-        "asp_frame_{}_{}.png",
-        part_index,
-        &uuid::Uuid::new_v4().to_string()[..8]
-    ));
+    let (frame_png, frame_is_shared) = match &shared_frame {
+        Some((_, p)) => (p.clone(), true),
+        None => (
+            tmp.join(format!(
+                "asp_frame_{}_{}.png",
+                part_index,
+                &uuid::Uuid::new_v4().to_string()[..8]
+            )),
+            false,
+        ),
+    };
 
     // ---------- text layers via `textfile=` (bugs #1/#3/#5) ----------
     // Written into the filter work dir with SHORT relative names; ffmpeg runs
@@ -598,7 +645,7 @@ async fn render_part(
     }
 
     // ---------- 1. extract poster frame ----------
-    if settings.poster.enabled {
+    if settings.poster.enabled && !frame_is_shared {
         let ext_args =
             build_extract_frame_args(&job.path, plan.frame_ts, frame_png.to_string_lossy().as_ref());
         if let Err(e) = run_tracked(
@@ -836,6 +883,68 @@ async fn render_part(
         )
         .ok();
     }
+}
+
+/// Scan `poster_scan_*` seconds of the video for the most poster-worthy
+/// frame: small grayscale candidates stream over stdout, the sharpest
+/// well-exposed one wins, then it is extracted at full resolution.
+async fn pick_shared_poster(
+    ffmpeg: &PathBuf,
+    job: &VideoJob,
+    settings: &RenderSettings,
+    work_dir: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(f64, PathBuf), String> {
+    let poster = &settings.poster;
+    let (s, e) = crate::poster_generator::scan_window(job.duration_sec, poster.poster_scan_start_sec, poster.poster_scan_end_sec);
+    let rate = 1.0_f64;
+    let args = crate::ffmpeg_builder::build_scan_scene_args(&job.path, s, e, rate);
+    let out = tokio::process::Command::new(ffmpeg)
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|err| format!("ffmpeg scan tidak bisa dijalankan: {err}"))?;
+    if !out.status.success() {
+        return Err(format!("ffmpeg scan exit {:?}", out.status.code()));
+    }
+    const W: usize = 64;
+    const H: usize = 36;
+    let fl = W * H;
+    let raw = &out.stdout;
+    let n = raw.len() / fl;
+    if n == 0 {
+        return Err("tidak ada frame kandidat di jendela pemindaian".into());
+    }
+    let mut best: usize = 0;
+    let mut best_score = -1.0_f64;
+    for i in 0..n {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("dibatalkan".into());
+        }
+        let score = crate::poster_generator::score_gray_frame(&raw[i * fl..(i + 1) * fl], W, H);
+        if score > best_score {
+            best_score = score;
+            best = i;
+        }
+    }
+    let ts = (s + best as f64 / rate).min((job.duration_sec - 0.2).max(0.0));
+    let png = work_dir.join("asp_frame_shared.png");
+    let ext_args = crate::ffmpeg_builder::build_extract_frame_args(&job.path, ts, png.to_string_lossy().as_ref());
+    let ext = tokio::process::Command::new(ffmpeg)
+        .args(&ext_args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|err| format!("ekstraksi frame poster gagal: {err}"))?;
+    if !ext.status.success() || !png.exists() {
+        return Err(format!("ekstraksi frame poster exit {:?}", ext.status.code()));
+    }
+    Ok((ts, png))
 }
 
 /// Append one diagnostic line to <output_dir>/render-errors.log so failures

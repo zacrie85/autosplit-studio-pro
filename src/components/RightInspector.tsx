@@ -183,7 +183,7 @@ function TextFontTab() {
             type="button"
             className="btn-ghost w-full justify-center py-1.5 text-[12px]"
             onClick={() => {
-              const d = defaultPosterPositions(settings.aspect === "verticalBlur");
+              const d = defaultPosterPositions(settings.aspect === "verticalBlur" || settings.aspect === "verticalFill");
               setPoster({ titlePosX: d.title.x, titlePosY: d.title.y, partPosX: d.part.x, partPosY: d.part.y });
             }}
           >
@@ -207,7 +207,7 @@ function TextFontTab() {
 }
 
 function FramePosterTab() {
-  const { settings, setPoster } = useStore();
+  const { settings, setPoster, setSettings } = useStore();
   return (
     <div className="space-y-3">
       <CollapseSection title="Cover / Poster Intro" icon={<ImageIcon size={13} />}>
@@ -229,6 +229,23 @@ function FramePosterTab() {
               onChange={(v) => setPoster({ durationSec: v })}
             />
           </Field>
+          <Field label="Gaya kartu intro (v1.6.0)">
+            <Segmented
+              options={[
+                { value: "zoomThrough", label: "Zoom Viral" },
+                { value: "slideSwap", label: "Geser" },
+                { value: "classic", label: "Klasik" },
+              ]}
+              value={settings.poster.cardStyle}
+              onChange={(v) => setPoster({ cardStyle: v })}
+            />
+          </Field>
+          {settings.poster.cardStyle !== "classic" && (
+            <p className="rounded-lg border border-indigo-500/20 bg-indigo-500/[0.07] px-2.5 py-2 text-[11px] leading-relaxed text-indigo-200">
+              Gaya Zoom Viral / Geser: frame judul dan frame part MENYATU — satu gerakan kamera
+              berkelanjutan, teks judul berganti jadi label part di tengah kartu.
+            </p>
+          )}
           <Toggle
             checked={settings.poster.kenBurns}
             onChange={(v) => setPoster({ kenBurns: v })}
@@ -240,6 +257,22 @@ function FramePosterTab() {
 
       <CollapseSection title="Sumber Gambar Frame" icon={<ImageIcon size={13} />}>
         <div className="space-y-3">
+          <Toggle
+            checked={settings.poster.sharedPoster}
+            onChange={(v) => setPoster({ sharedPoster: v })}
+            label="Satu poster untuk semua part (v1.6.0)"
+            desc="adegan terbaik dipilih otomatis dari jendela pemindaian di bawah"
+          />
+          {settings.poster.sharedPoster && (
+            <>
+              <Field label="Pemindaian mulai (detik)">
+                <Slider min={0} max={60} step={1} value={settings.poster.posterScanStartSec} onChange={(v) => setPoster({ posterScanStartSec: v })} format={(v) => `${v}s`} />
+              </Field>
+              <Field label="Pemindaian selesai (detik)">
+                <Slider min={6} max={120} step={1} value={settings.poster.posterScanEndSec} onChange={(v) => setPoster({ posterScanEndSec: Math.max(v, settings.poster.posterScanStartSec + 1) })} format={(v) => `${v}s`} />
+              </Field>
+            </>
+          )}
           <Segmented
             options={[
               { value: "auto", label: "Auto per segmen" },
@@ -281,6 +314,27 @@ function FramePosterTab() {
           value={settings.poster.frameStyle}
           onChange={(id) => setPoster({ frameStyle: id })}
         />
+      </CollapseSection>
+
+      <CollapseSection title="Teks di Dalam Video (v1.6.0)" icon={<SparkleIcon />} defaultOpen={false}>
+        <p className="mb-2 text-[10.5px] leading-relaxed text-zinc-500">
+          Tulisan judul dan nomor part tidak hanya di cover — dibakar juga ke dalam
+          video (selama part berjalan). Butuh poster intro aktif (memakai font & teks yang sama).
+        </p>
+        <div className="space-y-2">
+          <Toggle
+            checked={settings.videoTitleText}
+            onChange={(v) => setSettings({ videoTitleText: v })}
+            label="Judul di dalam video"
+            desc="teks kecil berlatar gelap di atas, selama video berjalan"
+          />
+          <Toggle
+            checked={settings.videoPartBadge}
+            onChange={(v) => setSettings({ videoPartBadge: v })}
+            label="Badge PART di dalam video"
+            desc="label part warna aksen di pojok kanan atas"
+          />
+        </div>
       </CollapseSection>
     </div>
   );

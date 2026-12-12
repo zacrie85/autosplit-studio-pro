@@ -18,7 +18,7 @@ use autosplit_studio_pro_lib::poster_generator::{
     compute_parts, PART2_TXT_TOKEN, PART_TXT_TOKEN, TITLE2_TXT_TOKEN, TITLE_TXT_TOKEN,
 };
 use autosplit_studio_pro_lib::types::{
-    AspectMode, ExportPresetId, RenderSettings, SplitConfig, SplitMode, VideoJob,
+    AspectMode, CardStyle, ExportPresetId, RenderSettings, SplitConfig, SplitMode, VideoJob,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -181,7 +181,7 @@ fn render_one_part_dims(
     }
 
     // 3. render passes
-    let preset = autosplit_studio_pro_lib::presets::get_preset(settings.preset);
+    let preset = asp_e2e::presets::get_preset(settings.preset);
     let passlog = work.join(format!("asp_pass_{}", std::process::id()));
     let passes: Vec<Option<u32>> =
         if preset.two_pass { vec![Some(1), Some(2)] } else { vec![None] };
@@ -326,6 +326,121 @@ fn e2e_user_case_1080p_vertical_shorts() {
             println!("PASS user-case-1080p-vertical: output {dur:.2}s");
         }
         Err(e) => panic!("FAIL user-case-1080p-vertical: {e}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// v1.6.0 feature path: 9:16 FULL-CROP fill with a left-of-center focal point.
+#[test]
+fn e2e_fill_crop_focal_left() {
+    if !have("ffmpeg") || !have("ffprobe") {
+        eprintln!("skip fill-crop: ffmpeg/ffprobe tidak ada");
+        return;
+    }
+    let dir = fresh_dir("fill-crop-focal");
+    let src = make_source_1080p(&dir, true);
+    let out = dir.join("part.mp4");
+    let mut s = RenderSettings::default();
+    s.aspect = AspectMode::VerticalFill;
+    s.crop_focus_x = 25.0; // crop window pulled to the left quarter
+    match render_one_part_dims(&s, &src, &dir, &out, true, None, SplitMode::FixedDuration, 1920, 1080) {
+        Ok(dur) => {
+            assert!(dur > 0.5, "fill-crop: durasi {dur} tidak masuk akal");
+            println!("PASS fill-crop-focal-left: {dur:.2}s");
+        }
+        Err(e) => panic!("FAIL fill-crop-focal-left: {e}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// v1.6.0: the viral seamless card — title phase flows into the part phase
+/// inside ONE continuous zoompan (single card segment, text swaps at midpoint).
+#[test]
+fn e2e_card_zoom_through_seamless() {
+    if !have("ffmpeg") || !have("ffprobe") {
+        eprintln!("skip zoom-through: ffmpeg/ffprobe tidak ada");
+        return;
+    }
+    let dir = fresh_dir("card-zoom-through");
+    let src = make_source(&dir, true);
+    let out = dir.join("part.mp4");
+    let mut s = RenderSettings::default(); // default card style IS zoom-through
+    s.aspect = AspectMode::VerticalBlur;
+    match render_one_part(&s, &src, &dir, &out, true, None, SplitMode::FixedDuration) {
+        Ok(dur) => {
+            assert!(dur > 1.0, "zoom-through: durasi {dur} terlalu pendek");
+            println!("PASS card-zoom-through: {dur:.2}s");
+        }
+        Err(e) => panic!("FAIL card-zoom-through: {e}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// v1.6.0: slide-swap card — title slides out left, part label slides in right.
+#[test]
+fn e2e_card_slide_swap() {
+    if !have("ffmpeg") || !have("ffprobe") {
+        eprintln!("skip slide-swap: ffmpeg/ffprobe tidak ada");
+        return;
+    }
+    let dir = fresh_dir("card-slide-swap");
+    let src = make_source(&dir, true);
+    let out = dir.join("part.mp4");
+    let mut s = RenderSettings::default();
+    s.poster.card_style = CardStyle::SlideSwap;
+    s.poster.ken_burns = true;
+    match render_one_part(&s, &src, &dir, &out, true, None, SplitMode::FixedDuration) {
+        Ok(_) => println!("PASS card-slide-swap"),
+        Err(e) => panic!("FAIL card-slide-swap: {e}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// v1.6.0: classic card must keep working (regression guard for the old style).
+#[test]
+fn e2e_card_classic_regression() {
+    if !have("ffmpeg") || !have("ffprobe") {
+        eprintln!("skip classic: ffmpeg/ffprobe tidak ada");
+        return;
+    }
+    let dir = fresh_dir("card-classic");
+    let src = make_source(&dir, true);
+    let out = dir.join("part.mp4");
+    let mut s = RenderSettings::default();
+    s.poster.card_style = CardStyle::Classic;
+    match render_one_part(&s, &src, &dir, &out, true, None, SplitMode::FixedDuration) {
+        Ok(_) => println!("PASS card-classic"),
+        Err(e) => panic!("FAIL card-classic: {e}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// v1.6.0 smoke test — everything the user asked for at once:
+/// Full-HD MV -> 9:16 Fill (focal 60%) + zoom-through card + title & PART
+/// badge burned into the video + fade in/out.
+#[test]
+fn e2e_v160_full_combo() {
+    if !have("ffmpeg") || !have("ffprobe") {
+        eprintln!("skip v160-combo: ffmpeg/ffprobe tidak ada");
+        return;
+    }
+    let dir = fresh_dir("v160-combo");
+    let src = make_source_1080p(&dir, true);
+    let out = dir.join("part.mp4");
+    let mut s = RenderSettings::default();
+    s.aspect = AspectMode::VerticalFill;
+    s.crop_focus_x = 60.0;
+    s.poster.card_style = CardStyle::ZoomThrough;
+    s.poster.shared_poster = true; // queue-level; harmless here
+    s.video_title_text = true;
+    s.video_part_badge = true;
+    s.fade_in_out = true;
+    match render_one_part_dims(&s, &src, &dir, &out, true, None, SplitMode::FixedDuration, 1920, 1080) {
+        Ok(dur) => {
+            assert!(dur > 1.0, "v160-combo: durasi {dur} terlalu pendek");
+            println!("PASS v160-full-combo: {dur:.2}s");
+        }
+        Err(e) => panic!("FAIL v160-full-combo: {e}"),
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
