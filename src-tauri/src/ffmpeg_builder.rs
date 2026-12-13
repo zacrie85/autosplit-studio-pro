@@ -159,18 +159,31 @@ pub fn plan_part(
         part_font_size: fitted_part.font_size,
         title_pos: (clamp_pos(poster.title_pos_x), clamp_pos(poster.title_pos_y)),
         part_pos: (clamp_pos(poster.part_pos_x), clamp_pos(poster.part_pos_y)),
-        video_frame: if settings.video_frame_style >= 1
+        // v1.11.0: style 1..5 = FRAME LAMA (judul & badge terpisah, v1.9.0);
+        // style 6..11 = FRAME KOMPOSIT (judul di box + badge kecil nempel).
+        video_frame: if settings.video_frame_style >= 6
             && poster.enabled
             && (settings.video_title_text || settings.video_part_badge)
         {
-            // v1.10.0: frame komposit — judul di-fit ULANG sampai 4 baris
-            // TANPA pemotongan (judul panjang tampil utuh)
+            let (pal, bottom) = match settings.video_frame_style {
+                7 => (2, false),
+                8 => (3, false),
+                9 => (4, false),
+                10 => (5, true),
+                11 => (6, false),
+                _ => (1, false),
+            };
+            // judul di-fit ULANG ke LEBAR frame pilihan user, ≤4 baris TANPA
+            // pemotongan (judul panjang tampil utuh)
             Some(crate::poster_generator::build_video_frame_plan(
                 &title,
                 &label,
                 (dw, dh),
-                settings.video_frame_style,
+                pal,
                 font_path,
+                settings.video_frame_width_pct,
+                settings.video_frame_height_pct,
+                bottom,
             ))
         } else {
             None
@@ -488,7 +501,7 @@ pub fn build_filter_complex(
                     "drawtext=fontfile='{f}':textfile='{t}':fontcolor={c}:fontsize={fs}:x='{x}':y='{y}':shadowcolor=black@0.4:shadowx=1:shadowy=1",
                     f = font,
                     t = crate::poster_generator::VPART_TXT_TOKEN,
-                    c = if vp.style >= 4 { "white" } else { "0x0B0B0F" },
+                    c = if vp.badge_text_dark { "0x0B0B0F" } else { "white" },
                     fs = vp.badge_fs,
                     x = format!("{pngx}+{}-text_w/2", vp.badge_cx),
                     y = format!("{pngy}+{}-text_h/2", vp.badge_cy),
@@ -1055,10 +1068,38 @@ mod tests {
     }
 
     #[test]
+    fn mv_classic_styles_return_v190() {
+        // v1.11.0: style 1..5 = frame lama v1.9.0 kembali — judul glow +
+        // badge terpisah (TIDAK ada PNG komposit), posisi draggable sendiri.
+        let expect = [
+            ("borderw=16", "bordercolor=0x22D3EE", "boxcolor=0x22D3EE@0.92", "bordercolor=0xE879F9@0.45"),
+            ("borderw=16", "bordercolor=0xC084FC", "boxcolor=0xEC4899@0.92", "bordercolor=0x8B5CF6@0.45"),
+            ("borderw=16", "bordercolor=0x3B82F6", "boxcolor=0xEC4899@0.92", "bordercolor=0x3B82F6@0.45"),
+            ("bordercolor=0x22D3EE@0.90", "bordercolor=0xF472B6@0.90", "borderw=10", "borderw=4"),
+            ("shadowy=7", "bordercolor=0x", "bordercolor=0x", "boxcolor=0x"),
+        ];
+        for (style, exp) in expect.iter().enumerate() {
+            let mut s = settings();
+            s.video_frame_style = style as u32 + 1;
+            let p = plan_with(&s);
+            let args = build_part_render_args(
+                "ffmpeg", "in.mp4", "poster.png", "out.mp4", &p, &s, "f.ttf", true, 30, None, None, None,
+            );
+            assert!(!args.iter().any(|a| a == "{{VFRAME_IMG}}"), "klasik: tanpa input frame PNG");
+            let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
+            assert!(!g.contains("[2:v]null[frm]"), "klasik: tanpa overlay komposit");
+            let parts = [exp.0, exp.1, exp.2, exp.3];
+            for (i, e) in parts.iter().enumerate() {
+                assert!(g.contains(e), "style {} ({}): '{}' tidak ada di graph", style + 1, i, e);
+            }
+        }
+    }
+
+    #[test]
     fn mv_neon_styles_use_composite_frame() {
-        // v1.10.0: style 1..5 = frame KOMPOSIT (PNG overlay + drawtext di
+        // v1.11.0: style 6..11 = frame KOMPOSIT (PNG overlay + drawtext di
         // dalam box) — judul & PART dalam SATU frame seperti referensi user.
-        for style in 1..=5u32 {
+        for style in 6..=11u32 {
             let mut s = settings();
             s.video_frame_style = style;
             let p = plan_with(&s);
@@ -1086,8 +1127,8 @@ mod tests {
             let vp = p.video_frame.as_ref().unwrap();
             assert!(vp.title_lines.len() <= 4, "maksimal 4 baris");
             assert!(vp.png_w > 0 && vp.png_h > 0, "dimensi PNG valid");
-            if style == 5 {
-                assert!(vp.badge_on_bottom, "ribbon: badge di bawah frame");
+            if style == 10 {
+                assert!(vp.badge_on_bottom, "ribbon komposit: badge di bawah frame");
             } else {
                 assert!(!vp.badge_on_bottom, "badge menempel di tepi atas");
             }
@@ -1097,7 +1138,7 @@ mod tests {
     #[test]
     fn mv_composite_positions_clamped() {
         let mut s = settings();
-        s.video_frame_style = 2;
+        s.video_frame_style = 7;
         s.video_frame_pos = (0.0, 1.0); // mentok pojok
         let p = plan_with(&s);
         let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
@@ -1109,7 +1150,7 @@ mod tests {
     #[test]
     fn mv_silence_index_shifts_when_frame_present() {
         let mut s = settings();
-        s.video_frame_style = 1;
+        s.video_frame_style = 6;
         let p = plan_with(&s);
         let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
         // frame = input 2 → anullsrc menjadi input 3

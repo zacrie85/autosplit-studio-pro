@@ -347,15 +347,22 @@ export function CenterCanvas() {
   // v1.10.0: layout frame komposit (mirror build_video_frame_plan) —
   // persentase di sini SAMA dengan piksel render di ffmpeg_builder
   const vframe = useMemo(() => {
-    if (settings.videoFrameStyle < 1) return null;
+    if (settings.videoFrameStyle < 6) return null; // v1.11.0: 6..11 = komposit
     if (!settings.poster.enabled) return null;
-    const st = settings.videoFrameStyle;
+    // palet & posisi badge per style komposit (mirror plan_part di Rust)
+    const st = settings.videoFrameStyle - 6; // 1..5 palet lama, 6 emerald
+    const badgeOnBottomSt = settings.videoFrameStyle === 10;
     const hasTitle = settings.videoTitleText && title.trim().length > 0;
     const hasBadge = settings.videoPartBadge && partLabel.trim().length > 0;
     const unit = (s2: string, fs: number) => textEmWidth(s2) * 1.1 * fs;
     const w = dims.w;
     const h = dims.h;
     const baseFs = Math.min(92, Math.max(22, h * 0.05));
+    // v1.11.0: LEBAR manual — teks di-fit ke lebar frame pilihan user
+    const wPct = settings.videoFrameWidthPct;
+    const hPct = settings.videoFrameHeightPct;
+    const targetW = wPct > 0 ? Math.min(w * 0.95, Math.max(w * 0.2, (w * wPct) / 100)) : w * 0.7;
+    const fitMaxW = Math.max(w * 0.12, targetW - 2 * w * 0.045);
     // fit sampai 4 baris TANPA pemotongan (mirror fit_video_title_real)
     let tfs = baseFs;
     let lines: string[] | null = null;
@@ -366,15 +373,15 @@ export function CenterCanvas() {
       let cur = "";
       for (const wd of words) {
         const cand = cur ? `${cur} ${wd}` : wd;
-        if (unit(cand, fs) <= w * 0.7) {
+        if (unit(cand, fs) <= fitMaxW) {
           cur = cand;
         } else {
           if (cur) out.push(cur);
-          if (unit(wd, fs) > w * 0.7) {
+          if (unit(wd, fs) > fitMaxW) {
             let piece = "";
             for (const ch of wd) {
               const c2 = piece + ch;
-              if (!piece || unit(c2, fs) <= w * 0.7) piece = c2;
+              if (!piece || unit(c2, fs) <= fitMaxW) piece = c2;
               else {
                 out.push(piece);
                 piece = ch;
@@ -399,14 +406,27 @@ export function CenterCanvas() {
     const n = lines.length;
     const blockW = Math.max(1, ...lines.map((l) => unit(l, tfs)));
     const blockH = n * tfs + (n - 1) * ls;
-    const mainW = hasTitle ? Math.min(w * 0.92, Math.max(w * 0.3, blockW + 2 * w * 0.045)) : 0;
-    const mainH = hasTitle ? Math.max(blockH + 2 * tfs * 0.62, tfs * 1.9) : 0;
     const bfs = Math.max(12, Math.min(44, Math.max(14, h * 0.026)));
     const bw = hasBadge ? Math.min(w * 0.6, Math.max(110, unit(partLabel, bfs) + 2 * bfs * 0.85)) : 0;
     const bh = hasBadge ? bfs * 1.85 : 0;
+    // v1.11.0 FIX: badge tidak menutupi judul — pad sisi badge > penetrasi
+    const badgeClear = hasBadge ? bh * 0.52 + 6 : 0;
+    const padTop = hasBadge && !badgeOnBottomSt ? Math.max(tfs * 0.62, badgeClear) : tfs * 0.62;
+    const padBot = hasBadge && badgeOnBottomSt ? Math.max(tfs * 0.62, badgeClear) : tfs * 0.62;
+    const mainW = hasTitle
+      ? wPct > 0
+        ? targetW
+        : Math.min(w * 0.92, Math.max(w * 0.3, blockW + 2 * w * 0.045))
+      : 0;
+    const mainHAuto = Math.max(blockH + padTop + padBot, tfs * 1.9);
+    const mainH = hasTitle
+      ? hPct > 0
+        ? Math.min(h * 0.9, Math.max(mainHAuto, (h * hPct) / 100))
+        : mainHAuto
+      : 0;
     const glow = Math.max(w * 0.02, 10);
     const margin = glow + 4;
-    const badgeOnBottom = st === 5;
+    const badgeOnBottom = badgeOnBottomSt;
     const overhang = hasBadge ? bh / 2 + 2 : 0;
     const pngW = Math.ceil(Math.max(mainW, bw) + 2 * margin);
     const mainTop = margin + (hasBadge && !badgeOnBottom ? overhang : 0);
@@ -421,10 +441,10 @@ export function CenterCanvas() {
       badgeOnBottom,
       hasTitle, hasBadge,
       pngW, pngH,
-      titleTop: mainTop + tfs * 0.62 + tfs * 0.1,
+      titleTop: mainTop + Math.max(padTop, (mainH - blockH) / 2) + tfs * 0.1,
       glow,
     };
-  }, [settings.videoFrameStyle, settings.poster.enabled, settings.videoTitleText, settings.videoPartBadge, title, partLabel, dims.w, dims.h]);
+  }, [settings.videoFrameStyle, settings.videoFrameWidthPct, settings.videoFrameHeightPct, settings.poster.enabled, settings.videoTitleText, settings.videoPartBadge, title, partLabel, dims.w, dims.h]);
 
   useEffect(() => {
     setPlaying(false);
@@ -719,13 +739,13 @@ export function CenterCanvas() {
                       <>
                         {vframe.hasTitle && (
                           <div
-                            className="absolute flex flex-col items-center justify-center"
+                            className="absolute flex flex-col items-start"
                             style={{
                               left: "50%",
-                              top: `${((vframe.mainTop + vframe.mainH / 2) / vframe.pngH) * 100}%`,
+                              top: `${(vframe.titleTop / vframe.pngH) * 100}%`,
                               width: `${(vframe.mainW / vframe.pngW) * 100}%`,
                               height: `${(vframe.mainH / vframe.pngH) * 100}%`,
-                              transform: "translate(-50%, -50%)",
+                              transform: "translate(-50%, 0)",
                               background: "rgba(8,10,24,0.45)",
                               border: `${cq(2)} solid ${cs.frame}`,
                               borderRadius: cq(Math.max(12, Math.min(30, vframe.mainH * 0.12))),
@@ -778,7 +798,7 @@ export function CenterCanvas() {
                 </div>
               )}
               {/* v1.9.0: style 0 (polos) — judul & badge terpisah, draggable */}
-              {settings.poster.enabled && settings.videoFrameStyle === 0 && settings.videoPartBadge && (
+              {settings.poster.enabled && settings.videoFrameStyle <= 5 && settings.videoPartBadge && (
                 <div
                   className="absolute z-10 cursor-grab select-none whitespace-nowrap touch-none active:cursor-grabbing"
                   style={{
@@ -798,7 +818,7 @@ export function CenterCanvas() {
                   {fit.part.lines.join(" ")}
                 </div>
               )}
-              {settings.poster.enabled && settings.videoFrameStyle === 0 && settings.videoTitleText && (
+              {settings.poster.enabled && settings.videoFrameStyle <= 5 && settings.videoTitleText && (
                 <div
                   className="absolute z-10 flex max-w-[94%] -translate-x-1/2 -translate-y-1/2 cursor-grab select-none touch-none flex-col items-center active:cursor-grabbing"
                   style={{
@@ -878,6 +898,8 @@ export function CenterCanvas() {
 // (poster_generator.rs) dan videoCompositeLayers.
 function videoCompositeColors(style: number, accent: string) {
   switch (style) {
+    case 6:
+      return { frame: "#34D399", frame2: null, badgeFill: "#34D399", badgeStroke: "#fff", badgeGlow: "rgba(16,185,129,0.65)", badgeText: "#0B0B0F" };
     case 1:
       return { frame: "#22D3EE", frame2: null as string | null, badgeFill: "#22D3EE", badgeStroke: "#fff", badgeGlow: "rgba(232,121,249,0.65)", badgeText: "#0B0B0F" };
     case 2:

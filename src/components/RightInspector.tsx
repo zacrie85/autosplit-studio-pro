@@ -355,12 +355,40 @@ function FramePosterTab() {
               ))}
             </Select>
             <p className="mt-1.5 text-[10px] leading-relaxed text-zinc-500">
-              {settings.videoFrameStyle >= 1
+              {settings.videoFrameStyle >= 6
                 ? "Frame komposit: JUDUL di dalam box + PART di kotak kecil — satu unit. Geser langsung di pratinjau video atau pakai slider:"
-                : "Style polos: geser langsung judul / badge di pratinjau video, atau atur presisi dengan slider:"}
+                : "Geser langsung judul / badge di pratinjau video, atau atur presisi dengan slider:"}
             </p>
+            {settings.videoFrameStyle >= 6 && (
+              <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-1">
+                <label className="text-[10px] text-zinc-400">
+                  Lebar Frame (%) — {settings.videoFrameWidthPct}%
+                  <input
+                    type="range"
+                    min={20}
+                    max={95}
+                    step={1}
+                    value={settings.videoFrameWidthPct}
+                    onChange={(e) => setSettings({ videoFrameWidthPct: Number(e.target.value) })}
+                    className="w-full accent-indigo-400"
+                  />
+                </label>
+                <label className="text-[10px] text-zinc-400">
+                  Tinggi Frame (%) — {settings.videoFrameHeightPct === 0 ? "Auto" : `${settings.videoFrameHeightPct}%`}
+                  <input
+                    type="range"
+                    min={0}
+                    max={90}
+                    step={1}
+                    value={settings.videoFrameHeightPct}
+                    onChange={(e) => setSettings({ videoFrameHeightPct: Number(e.target.value) })}
+                    className="w-full accent-indigo-400"
+                  />
+                </label>
+              </div>
+            )}
             <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-1">
-              {(settings.videoFrameStyle >= 1
+              {(settings.videoFrameStyle >= 6
                 ? ([
                     ["Frame X", "videoFramePos", 0],
                     ["Frame Y", "videoFramePos", 1],

@@ -958,6 +958,45 @@ mod tests {
         assert!(band.contains("y=502"), "band follows title: {band}");
     }
     #[test]
+    fn video_frame_manual_size() {
+        // v1.11.0: LEBAR manual — frame 40% jauh lebih kecil dari auto
+        let vpa = build_video_frame_plan("AJENG FEBRIA TERBARU FULL ALBUM POP SUKSE", "PART 01", (1280, 720), 1, "", 70.0, 0.0, false);
+        let vpb = build_video_frame_plan("AJENG FEBRIA TERBARU FULL ALBUM POP SUKSE", "PART 01", (1280, 720), 1, "", 40.0, 0.0, false);
+        assert!(vpb.main_box.2 < vpa.main_box.2, "lebar manual 40% lebih kecil");
+        assert!((vpb.main_box.2 as f64) <= 1280.0 * 0.40 + 1.0, "main = pilihan user");
+        assert!(vpb.main_box.2 >= 1280 * 20 / 100, "min 20% lebar video");
+        // TINGGI manual 30% — tidak pernah lebih kecil dari tinggi konten
+        let vph = build_video_frame_plan("Judul Panjang Satu Baris Saja", "PART 01", (1280, 720), 1, "", 60.0, 30.0, false);
+        assert!(vph.main_box.3 as f64 >= 720.0 * 0.30 - 1.0, "tinggi manual dipakai bila >= konten");
+        assert!(vph.main_box.3 as f64 <= 720.0 * 0.90 + 1.0);
+        // tinggi manual DI BAWAH konten → tetap muat konten (judul utuh)
+        let vpt = build_video_frame_plan("Judul Dua\nBaris Panjang Sekali Sekali Sekali", "PART 01", (1280, 720), 1, "", 60.0, 5.0, false);
+        let n = vpt.title_lines.len() as f64;
+        let min_h = n * vpt.title_fs as f64 + (n - 1.0) * vpt.line_spacing as f64;
+        assert!(vpt.main_box.3 as f64 >= min_h, "tinggi tidak boleh lebih kecil dari teks");
+    }
+
+    #[test]
+    fn badge_never_covers_title() {
+        // v1.11.0 FIX: badge di tepi atas tidak boleh menyentuh area teks
+        for pal in 1..=6u32 {
+            let vp = build_video_frame_plan(
+                "AJENG FEBRIA TERBARU FULL ALBUM POP SUKSE TERPOPULER DUNIA",
+                "PART 12",
+                (1280, 720),
+                pal,
+                "",
+                70.0,
+                0.0,
+                false,
+            );
+            let badge_bottom = vp.badge_box.1 + vp.badge_box.3;
+            let clearance = vp.title_top - badge_bottom;
+            assert!(clearance >= 8, "palette {pal}: badge menutupi judul (clearance {clearance}px)");
+        }
+    }
+
+    #[test]
     fn fit_video_title_long_shows_fully() {
         // permintaan user v1.10.0: judul sangat panjang TAMPIL UTUH (3-4 baris)
         let t = "AJENG FEBRIA TERBARU FULL ALBUM POP SUKSE TERPOPULER DUNIA PENGHurang RAHSIA HATMU SAYANG";
@@ -984,18 +1023,18 @@ mod tests {
     fn video_frame_plan_layout_sane() {
         let label = "PART 01";
         // style 1: badge di tepi ATAS
-        let vp = build_video_frame_plan("Judul Pendek", label, (1280, 720), 1, "");
+        let vp = build_video_frame_plan("Judul Pendek", label, (1280, 720), 1, "", 70.0, 0.0, false);
         assert!(vp.has_title_box && vp.has_badge);
         assert!(!vp.badge_on_bottom);
         assert!(vp.badge_box.1 < vp.main_box.1, "kotak badge di atas box judul");
         assert!(vp.badge_box.1 + (vp.badge_box.3 as i32) / 2 >= vp.main_box.1 - 2, "badge menempel tepi atas");
         assert_eq!(vp.title_cx, (vp.png_w as f64 / 2.0).round() as i32);
         // style 5: badge di tepi BAWAH
-        let vp5 = build_video_frame_plan("Judul Pendek", label, (1280, 720), 5, "");
+        let vp5 = build_video_frame_plan("Judul Pendek", label, (1280, 720), 5, "", 70.0, 0.0, true);
         assert!(vp5.badge_on_bottom);
         assert!(vp5.badge_box.1 > vp5.main_box.1, "kotak badge di bawah box judul");
         // judul kosong → hanya badge
-        let vpb = build_video_frame_plan("", label, (1280, 720), 1, "");
+        let vpb = build_video_frame_plan("", label, (1280, 720), 1, "", 70.0, 0.0, false);
         assert!(!vpb.has_title_box && vpb.has_badge);
     }
 
@@ -1007,6 +1046,9 @@ mod tests {
             (1280, 720),
             3,
             "",
+            70.0,
+            0.0,
+            false,
         );
         let bytes = render_video_frame_png(&vp, "0x818CF8", "").expect("render sukses");
         assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']), "magic PNG");
@@ -1141,6 +1183,8 @@ pub struct VideoFramePlan {
     pub badge_cx: i32,
     pub badge_cy: i32,
     pub badge_on_bottom: bool,
+    /// v1.11.0: warna teks badge (gelap di badge terang, putih di gelap).
+    pub badge_text_dark: bool,
     pub has_title_box: bool,
     pub has_badge: bool,
     /// Geometri box utama (x, y, w, h) dalam piksel PNG — dipakai renderer
@@ -1152,12 +1196,19 @@ pub struct VideoFramePlan {
     pub png_h: u32,
 }
 
+/// v1.11.0: `w_pct` = lebar frame (% lebar video, teks di-fit ke dalam);
+/// `h_pct` = tinggi frame (% tinggi video, 0 = otomatis mengikuti konten);
+/// `palette_style` = 1..6 (cyan-magenta, pink-purple, pink-blue, ganda,
+/// ribbon, emerald); `badge_on_bottom` = badge menempel di tepi bawah.
 pub fn build_video_frame_plan(
     title: &str,
     label: &str,
     dims: (u32, u32),
-    style: u32,
+    palette_style: u32,
     font_path: &str,
+    w_pct: f64,
+    h_pct: f64,
+    badge_on_bottom: bool,
 ) -> VideoFramePlan {
     let (w, h) = (dims.0 as f64, dims.1 as f64);
     let fp = font_path.trim().to_string();
@@ -1168,27 +1219,59 @@ pub fn build_video_frame_plan(
     let has_title = !title.trim().is_empty();
     let has_badge = !label.trim().is_empty();
 
+    // v1.11.0: LEBAR manual — teks di-fit ke lebar frame yang dipilih user
+    let target_w = if w_pct > 0.0 {
+        (w * w_pct / 100.0).clamp(w * 0.20, w * 0.95)
+    } else {
+        w * 0.70
+    };
+    let pad_x = w * 0.045;
     // judul: shrink sampai muat penuh (≤4 baris, tanpa pemotongan)
     let base_fs = (h * 0.050).clamp(22.0, 92.0);
-    let fitted = fit_video_title_real(title, w * 0.70, base_fs, 14.0, font_path, 4);
+    let fitted = fit_video_title_real(title, (target_w - 2.0 * pad_x).max(w * 0.12), base_fs, 14.0, font_path, 4);
     let tfs = fitted.font_size.max(14) as f64;
     let ls = (tfs * 0.28).round().max(2.0);
     let n = fitted.lines.len() as f64;
     let block_w = fitted.lines.iter().map(|l| unit(l, tfs)).fold(0.0f64, f64::max);
     let block_h = n * tfs + (n - 1.0) * ls;
-    let pad_x = w * 0.045;
-    let pad_y = tfs * 0.62;
-    let main_w = if has_title { (block_w + 2.0 * pad_x).clamp(w * 0.30, w * 0.92) } else { 0.0 };
-    let main_h = if has_title { (block_h + 2.0 * pad_y).max(tfs * 1.9) } else { 0.0 };
-
-    // badge kecil (kotak PART)
+    // ukuran badge dihitung lebih dulu (dipakai clearance di bawah)
     let bfs = (h * 0.026).clamp(14.0, 44.0).max(12.0);
     let bw = if has_badge { (unit(label, bfs) + 2.0 * bfs * 0.85).clamp(110.0, w * 0.60) } else { 0.0 };
     let bh = if has_badge { bfs * 1.85 } else { 0.0 };
+    // v1.11.0 FIX: badge tidak boleh MENUTUPI judul — padding di sisi badge
+    // diperbesar melebihi penetrasi badge ke dalam box (bh/2) + jarak aman.
+    let badge_clear = if has_badge { bh * 0.52 + 6.0 } else { 0.0 };
+    let pad_x = w * 0.045;
+    let (pad_y_top, pad_y_bot) = if has_badge && !badge_on_bottom {
+        ((tfs * 0.62).max(badge_clear), tfs * 0.62)
+    } else if has_badge {
+        (tfs * 0.62, (tfs * 0.62).max(badge_clear))
+    } else {
+        (tfs * 0.62, tfs * 0.62)
+    };
+    let main_w = if has_title {
+        if w_pct > 0.0 {
+            target_w // lebar eksplisit pilihan user
+        } else {
+            (block_w + 2.0 * pad_x).clamp(w * 0.30, w * 0.92)
+        }
+    } else {
+        0.0
+    };
+    let main_h_auto = (block_h + pad_y_top + pad_y_bot).max(tfs * 1.9);
+    let main_h = if has_title {
+        if h_pct > 0.0 {
+            // tinggi manual: tidak pernah lebih kecil dari tinggi konten
+            (h * h_pct / 100.0).clamp(main_h_auto, h * 0.90)
+        } else {
+            main_h_auto
+        }
+    } else {
+        0.0
+    };
 
     let glow = (w * 0.020).max(10.0);
     let margin = glow + 4.0;
-    let badge_on_bottom = style == 5;
     let badge_overhang = if has_badge { bh / 2.0 + 2.0 } else { 0.0 };
 
     let png_w = (main_w.max(bw) + 2.0 * margin).ceil() as u32;
@@ -1201,7 +1284,9 @@ pub fn build_video_frame_plan(
     } else {
         margin + bh / 2.0
     };
-    let title_top = main_top + pad_y + tfs * 0.10;
+    // judul: top-bias saat auto (estimasi aman); CENTER vertikal saat tinggi
+    // manual lebih besar dari konten (max memilih yang lebih dalam)
+    let title_top = main_top + (pad_y_top).max((main_h - block_h) / 2.0) + tfs * 0.10;
 
     let main_box = if has_title {
         (
@@ -1225,7 +1310,8 @@ pub fn build_video_frame_plan(
         (0, 0, 0, 0)
     };
     VideoFramePlan {
-        style,
+        style: palette_style,
+        badge_text_dark: frame_palette(palette_style, "").badge_text_dark,
         title_lines: fitted.lines,
         title_fs: tfs.round() as u32,
         line_spacing: ls as u32,
@@ -1417,6 +1503,16 @@ fn frame_palette(style: u32, accent: &str) -> FramePalette {
             badge_stroke: [34, 211, 238],
             badge_glow: [244, 114, 182],
             badge_text_dark: false,
+        },
+        6 => FramePalette {
+            // v1.11.0: Emerald (pilihan ke-12)
+            frame: [52, 211, 153],
+            frame_stroke2: None,
+            badge_fill: [52, 211, 153],
+            badge_fill_alpha: 0.92,
+            badge_stroke: [255, 255, 255],
+            badge_glow: [16, 185, 129],
+            badge_text_dark: true,
         },
         _ => FramePalette {
             frame: [244, 114, 182],

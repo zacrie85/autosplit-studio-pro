@@ -266,9 +266,24 @@ pub struct RenderSettings {
     #[serde(default = "default_video_part_pos")]
     pub video_part_pos: (f64, f64),
     /// v1.10.0: posisi FRAME KOMPOSIT in-video (judul di box + badge kecil,
-    /// satu unit draggable) — dipakai style neon 1..5.
+    /// satu unit draggable) — dipakai style neon 6..11.
     #[serde(default = "default_video_frame_pos")]
     pub video_frame_pos: (f64, f64),
+    /// v1.11.0: LEBAR frame komposit (% lebar video; teks di-fit ke dalam).
+    #[serde(default = "default_frame_width_pct")]
+    pub video_frame_width_pct: f64,
+    /// v1.11.0: TINGGI frame komposit (% tinggi video; 0 = otomatis mengikuti
+    /// konten judul — tidak pernah lebih kecil dari tinggi teks).
+    #[serde(default = "default_frame_height_pct")]
+    pub video_frame_height_pct: f64,
+}
+
+fn default_frame_width_pct() -> f64 {
+    70.0
+}
+
+fn default_frame_height_pct() -> f64 {
+    0.0 // 0 = otomatis
 }
 
 fn default_video_frame_pos() -> (f64, f64) {
@@ -307,6 +322,8 @@ impl Default for RenderSettings {
             video_title_pos: default_video_title_pos(),
             video_part_pos: default_video_part_pos(),
             video_frame_pos: default_video_frame_pos(),
+            video_frame_width_pct: default_frame_width_pct(),
+            video_frame_height_pct: default_frame_height_pct(),
         }
     }
 }

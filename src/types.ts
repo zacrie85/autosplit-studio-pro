@@ -3,7 +3,7 @@
 
 /** App version — must match package.json / tauri.conf.json / Cargo.toml.
  *  Shown in the TopBar so users can verify which build they run. */
-export const APP_VERSION = "1.10.0";
+export const APP_VERSION = "1.11.0";
 
 export type SplitMode = "fixedDuration" | "partCount";
 
@@ -100,6 +100,9 @@ export interface RenderSettings {
   videoPartPos: [number, number];
   /** v1.10.0: posisi FRAME KOMPOSIT (judul di box + badge kecil) style neon. */
   videoFramePos: [number, number];
+  /** v1.11.0: ukuran frame komposit MANUAL (lebar % video; tinggi %, 0=auto). */
+  videoFrameWidthPct: number;
+  videoFrameHeightPct: number;
   /** v1.6.0: horizontal crop-window center for 9:16 Fill (0..100). */
   cropFocusX: number;
 }
@@ -430,6 +433,10 @@ export const DEFAULT_SETTINGS: RenderSettings = {
   videoTitlePos: [0.5, 0.105],
   videoPartPos: [0.85, 0.047],
   videoFramePos: [0.5, 0.115],
+  /** v1.11.0: ukuran frame komposit MANUAL — lebar (% lebar video, teks
+   *  di-fit ke dalam) dan tinggi (% tinggi video, 0 = otomatis). */
+  videoFrameWidthPct: 70,
+  videoFrameHeightPct: 0,
   cropFocusX: 50,
 };
 
@@ -438,9 +445,15 @@ export const DEFAULT_SETTINGS: RenderSettings = {
  * badge PART di kotak kecil yang menempel di tepi frame — satu unit. */
 export const VIDEO_FRAME_STYLES = [
   "Polos (judul & badge terpisah)",
-  "Neon Cyan–Magenta (komposit)",
-  "Neon Pink–Purple (komposit)",
-  "Neon Pink–Blue (komposit)",
-  "Neon Ganda (komposit)",
-  "Neon Ribbon (badge di bawah)",
+  "Klasik Cyan–Magenta (judul & badge terpisah)",
+  "Klasik Pink–Purple (judul & badge terpisah)",
+  "Klasik Pink–Blue (judul & badge terpisah)",
+  "Klasik Ganda (judul & badge terpisah)",
+  "Klasik Ribbon (judul & badge terpisah)",
+  "Komposit Cyan–Magenta (judul di dalam box)",
+  "Komposit Pink–Purple (judul di dalam box)",
+  "Komposit Pink–Blue (judul di dalam box)",
+  "Komposit Ganda (judul di dalam box)",
+  "Komposit Ribbon (badge di bawah)",
+  "Komposit Emerald (judul di dalam box)",
 ] as const;
