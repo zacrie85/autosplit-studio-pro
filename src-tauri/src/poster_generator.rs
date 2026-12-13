@@ -965,15 +965,39 @@ mod tests {
         assert!(vpb.main_box.2 < vpa.main_box.2, "lebar manual 40% lebih kecil");
         assert!((vpb.main_box.2 as f64) <= 1280.0 * 0.40 + 1.0, "main = pilihan user");
         assert!(vpb.main_box.2 >= 1280 * 20 / 100, "min 20% lebar video");
-        // TINGGI manual 30% — tidak pernah lebih kecil dari tinggi konten
+        // TINGGI manual 30% — font menyesuaikan; frame = pilihan user
         let vph = build_video_frame_plan("Judul Panjang Satu Baris Saja", "PART 01", (1280, 720), 1, "", 60.0, 30.0, false);
         assert!(vph.main_box.3 as f64 >= 720.0 * 0.30 - 1.0, "tinggi manual dipakai bila >= konten");
         assert!(vph.main_box.3 as f64 <= 720.0 * 0.90 + 1.0);
-        // tinggi manual DI BAWAH konten → tetap muat konten (judul utuh)
-        let vpt = build_video_frame_plan("Judul Dua\nBaris Panjang Sekali Sekali Sekali", "PART 01", (1280, 720), 1, "", 60.0, 5.0, false);
+        // TINGGI manual 5% — font mengecil (min 12) dan frame MENKECIL jauh
+        let vpt = build_video_frame_plan("Judul Cukup Panjang Sekali Sekali", "PART 01", (1280, 720), 1, "", 50.0, 5.0, false);
+        assert!((vpt.main_box.3 as f64) < 720.0 * 0.16, "tinggi 5% jauh lebih kecil dari auto");
+        assert!(vpt.title_fs >= 12, "font tidak di bawah batas baca");
         let n = vpt.title_lines.len() as f64;
-        let min_h = n * vpt.title_fs as f64 + (n - 1.0) * vpt.line_spacing as f64;
-        assert!(vpt.main_box.3 as f64 >= min_h, "tinggi tidak boleh lebih kecil dari teks");
+        let min_h = n * vpt.title_line_h as f64 + (n - 1.0) * vpt.line_spacing as f64;
+        assert!(vpt.main_box.3 as f64 >= min_h, "teks tetap muat di frame");
+        // teks tetap UTUH (tanpa pemotongan)
+        assert_eq!(vpt.title_lines.join(" "), "Judul Cukup Panjang Sekali Sekali");
+    }
+
+    #[test]
+    fn title_centered_in_frame() {
+        // v1.11.1: garis tengah judul = garis tengah frame (±2px)
+        for (wp, hp) in [(70.0f64, 0.0), (40.0, 25.0), (55.0, 55.0), (85.0, 90.0)] {
+            let vp = build_video_frame_plan(
+                "AJENG FEBRIA TERBARU FULL ALBUM POP SUKSE TERPOPULER DUNIA",
+                "PART 12",
+                (1280, 720),
+                1,
+                "",
+                wp,
+                hp,
+                false,
+            );
+            let cy_rel = vp.title_cy - vp.main_box.1;
+            let half = vp.main_box.3 / 2;
+            assert!((cy_rel - half).abs() <= 2, "w{wp} h{hp}: judul tidak di tengah ({} vs {})", cy_rel, half);
+        }
     }
 
     #[test]
@@ -1000,7 +1024,7 @@ mod tests {
     fn fit_video_title_long_shows_fully() {
         // permintaan user v1.10.0: judul sangat panjang TAMPIL UTUH (3-4 baris)
         let t = "AJENG FEBRIA TERBARU FULL ALBUM POP SUKSE TERPOPULER DUNIA PENGHurang RAHSIA HATMU SAYANG";
-        let f = fit_video_title_real(t, 900.0, 40.0, 14.0, "", 4);
+        let f = fit_video_title_real(t, 900.0, 40.0, 14.0, "", 4, None);
         assert!(f.lines.len() <= 4, "maksimal 4 baris, dapat {}", f.lines.len());
         let joined = f.lines.join(" ");
         for w in t.split_whitespace() {
@@ -1012,7 +1036,7 @@ mod tests {
     #[test]
     fn fit_video_title_cjk_hard_wrap_never_truncates() {
         let t = "这是一段非常长的中文标题没有任何空格需要自动换行保证完整显示全部文字内容不能再被截断了".repeat(3);
-        let f = fit_video_title_real(&t, 800.0, 40.0, 14.0, "", 4);
+        let f = fit_video_title_real(&t, 800.0, 40.0, 14.0, "", 4, None);
         let joined: String = f.lines.join("");
         let clean_t: String = t.chars().filter(|c| !c.is_whitespace()).collect();
         let clean_j: String = joined.chars().filter(|c| !c.is_whitespace()).collect();
@@ -1082,6 +1106,8 @@ mod tests {
 /// font mengecil sampai SELURUH teks muat (tidak pernah dipotong selama
 /// masih di atas `min_fs`) — permintaan user v1.10.0: judul sangat panjang
 /// tampil utuh dalam 3-4 baris. Tanpa font real → fallback estimator.
+/// v1.11.1: fit DUA DIMENSI — `max_h` (Opsional) = tinggi maksimal blok teks;
+/// estimasi tinggi baris = fs*1.17 (Noto), line_spacing = fs*0.28.
 pub fn fit_video_title_real(
     text: &str,
     max_w: f64,
@@ -1089,16 +1115,27 @@ pub fn fit_video_title_real(
     min_fs: f64,
     font_path: &str,
     max_lines: usize,
+    max_h: Option<f64>,
 ) -> FittedText {
     let fp = font_path.trim().to_string();
     let unit = move |s: &str, fs: f64| match measure_text_px(s, fs, &fp) {
         Some(w) => w * REAL_EM_SAFETY,
         None => text_em_width(s) * EM_SAFETY * fs,
     };
+    let h_ok = |lines: &[String], fs: f64| match max_h {
+        None => true,
+        Some(mh) => {
+            let n = lines.len() as f64;
+            let ls = (fs * 0.28).round().max(2.0);
+            n * (fs * 1.17) + (n - 1.0) * ls <= mh
+        }
+    };
     let mut fs = base_fs.max(min_fs);
     while fs >= min_fs {
         if let Some(lines) = wrap_words_into(&unit, text, max_w, fs, max_lines) {
-            return FittedText { lines, font_size: fs.round() as u32 };
+            if h_ok(&lines, fs) {
+                return FittedText { lines, font_size: fs.round() as u32 };
+            }
         }
         fs -= 1.0;
     }
@@ -1185,6 +1222,10 @@ pub struct VideoFramePlan {
     pub badge_on_bottom: bool,
     /// v1.11.0: warna teks badge (gelap di badge terang, putih di gelap).
     pub badge_text_dark: bool,
+    /// v1.11.1: garis tengah vertikal judul di PNG (drawtext: y = cy - text_h/2).
+    pub title_cy: i32,
+    /// v1.11.1: tinggi satu baris (≈ fs*1.17) untuk preview mirror.
+    pub title_line_h: u32,
     pub has_title_box: bool,
     pub has_badge: bool,
     /// Geometri box utama (x, y, w, h) dalam piksel PNG — dipakai renderer
@@ -1219,28 +1260,53 @@ pub fn build_video_frame_plan(
     let has_title = !title.trim().is_empty();
     let has_badge = !label.trim().is_empty();
 
-    // v1.11.0: LEBAR manual — teks di-fit ke lebar frame yang dipilih user
+    // v1.11.0: LEBAR manual — teks di-fit ke lebar frame yang dipilih user;
+    // v1.11.1: TINGGI manual juga (font menyesuaikan lebar & tinggi frame)
     let target_w = if w_pct > 0.0 {
         (w * w_pct / 100.0).clamp(w * 0.20, w * 0.95)
     } else {
         w * 0.70
     };
+    let target_h = if h_pct > 0.0 {
+        (h * h_pct / 100.0).clamp(h * 0.05, h * 0.90)
+    } else {
+        0.0
+    };
     let pad_x = w * 0.045;
-    // judul: shrink sampai muat penuh (≤4 baris, tanpa pemotongan)
+    let pad_min = (h * 0.008).max(6.0);
+    // judul: shrink sampai muat penuh LEBAR dan TINGGI frame (≤4 baris,
+    // tanpa pemotongan; fs minimum 12 agar bisa jauh lebih kecil)
     let base_fs = (h * 0.050).clamp(22.0, 92.0);
-    let fitted = fit_video_title_real(title, (target_w - 2.0 * pad_x).max(w * 0.12), base_fs, 14.0, font_path, 4);
-    let tfs = fitted.font_size.max(14) as f64;
+    let max_h_fit = if target_h > 0.0 {
+        Some((target_h - 2.0 * pad_min).max(h * 0.04))
+    } else {
+        None
+    };
+    let fitted = fit_video_title_real(
+        title,
+        (target_w - 2.0 * pad_x).max(w * 0.12),
+        base_fs,
+        12.0,
+        font_path,
+        4,
+        max_h_fit,
+    );
+    let tfs = fitted.font_size.max(12) as f64;
     let ls = (tfs * 0.28).round().max(2.0);
     let n = fitted.lines.len() as f64;
     let block_w = fitted.lines.iter().map(|l| unit(l, tfs)).fold(0.0f64, f64::max);
-    let block_h = n * tfs + (n - 1.0) * ls;
+    // tinggi blok nyata (freetype ascent+descent ≈ 1.17em) — dasar center
+    let line_h = tfs * 1.17;
+    let block_h = n * line_h + (n - 1.0) * ls;
     // ukuran badge dihitung lebih dulu (dipakai clearance di bawah)
     let bfs = (h * 0.026).clamp(14.0, 44.0).max(12.0);
     let bw = if has_badge { (unit(label, bfs) + 2.0 * bfs * 0.85).clamp(110.0, w * 0.60) } else { 0.0 };
     let bh = if has_badge { bfs * 1.85 } else { 0.0 };
     // v1.11.0 FIX: badge tidak boleh MENUTUPI judul — padding di sisi badge
     // diperbesar melebihi penetrasi badge ke dalam box (bh/2) + jarak aman.
-    let badge_clear = if has_badge { bh * 0.52 + 6.0 } else { 0.0 };
+    // v1.11.1: dengan judul di-CENTER, gap atas = (pad_top+pad_bot)/2 — pad
+    // sisi badge dibuat >= tinggi badge + jarak aman agar tak pernah dekat
+    let badge_clear = if has_badge { bh * 1.05 + 10.0 } else { 0.0 };
     let pad_x = w * 0.045;
     let (pad_y_top, pad_y_bot) = if has_badge && !badge_on_bottom {
         ((tfs * 0.62).max(badge_clear), tfs * 0.62)
@@ -1260,9 +1326,10 @@ pub fn build_video_frame_plan(
     };
     let main_h_auto = (block_h + pad_y_top + pad_y_bot).max(tfs * 1.9);
     let main_h = if has_title {
-        if h_pct > 0.0 {
-            // tinggi manual: tidak pernah lebih kecil dari tinggi konten
-            (h * h_pct / 100.0).clamp(main_h_auto, h * 0.90)
+        if target_h > 0.0 {
+            // v1.11.1: tinggi manual DIPAKAI langsung — font sudah di-shrink
+            // agar teks muat; minimum hanya tinggi blok teks + pad tipis
+            target_h.max(block_h + 2.0 * pad_min)
         } else {
             main_h_auto
         }
@@ -1284,9 +1351,10 @@ pub fn build_video_frame_plan(
     } else {
         margin + bh / 2.0
     };
-    // judul: top-bias saat auto (estimasi aman); CENTER vertikal saat tinggi
-    // manual lebih besar dari konten (max memilih yang lebih dalam)
-    let title_top = main_top + (pad_y_top).max((main_h - block_h) / 2.0) + tfs * 0.10;
+    // v1.11.1: judul di-CENTER vertikal di dalam frame (drawtext memakai
+    // text_h real freetype, jadi presisi); title_top = perkiraan atas blok
+    let title_cy = main_top + main_h / 2.0;
+    let title_top = title_cy - block_h / 2.0;
 
     let main_box = if has_title {
         (
@@ -1312,6 +1380,8 @@ pub fn build_video_frame_plan(
     VideoFramePlan {
         style: palette_style,
         badge_text_dark: frame_palette(palette_style, "").badge_text_dark,
+        title_cy: title_cy.round() as i32,
+        title_line_h: line_h.round() as u32,
         title_lines: fitted.lines,
         title_fs: tfs.round() as u32,
         line_spacing: ls as u32,

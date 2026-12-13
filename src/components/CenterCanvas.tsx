@@ -362,6 +362,10 @@ export function CenterCanvas() {
     const wPct = settings.videoFrameWidthPct;
     const hPct = settings.videoFrameHeightPct;
     const targetW = wPct > 0 ? Math.min(w * 0.95, Math.max(w * 0.2, (w * wPct) / 100)) : w * 0.7;
+    // v1.11.1: TINGGI manual — font menyesuaikan lebar DAN tinggi frame
+    const targetH = hPct > 0 ? Math.min(h * 0.9, Math.max(h * 0.05, (h * hPct) / 100)) : 0;
+    const padMin = Math.max(6, h * 0.008);
+    const maxHFit = targetH > 0 ? Math.max(h * 0.04, targetH - 2 * padMin) : null;
     const fitMaxW = Math.max(w * 0.12, targetW - 2 * w * 0.045);
     // fit sampai 4 baris TANPA pemotongan (mirror fit_video_title_real)
     let tfs = baseFs;
@@ -395,22 +399,24 @@ export function CenterCanvas() {
       if (cur) out.push(cur);
       return out.length > maxLines ? null : out;
     };
-    while (tfs >= 14) {
+    while (tfs >= 12) {
       lines = wrap(tfs, 4);
-      if (lines) break;
+      if (lines && (!maxHFit || lines.length * tfs * 1.17 + (lines.length - 1) * Math.max(2, tfs * 0.28) <= maxHFit)) break;
+      lines = null;
       tfs -= 1;
     }
-    if (!lines) lines = wrap(14, 7) ?? [title.trim()];
-    tfs = Math.max(14, Math.round(tfs));
+    if (!lines) lines = wrap(12, 7) ?? [title.trim()];
+    tfs = Math.max(12, Math.round(tfs));
     const ls = Math.max(2, Math.round(tfs * 0.28));
     const n = lines.length;
     const blockW = Math.max(1, ...lines.map((l) => unit(l, tfs)));
-    const blockH = n * tfs + (n - 1) * ls;
+    const lineH = tfs * 1.17; // tinggi baris nyata (mirror 1.17em freetype)
+    const blockH = n * lineH + (n - 1) * ls;
     const bfs = Math.max(12, Math.min(44, Math.max(14, h * 0.026)));
     const bw = hasBadge ? Math.min(w * 0.6, Math.max(110, unit(partLabel, bfs) + 2 * bfs * 0.85)) : 0;
     const bh = hasBadge ? bfs * 1.85 : 0;
     // v1.11.0 FIX: badge tidak menutupi judul — pad sisi badge > penetrasi
-    const badgeClear = hasBadge ? bh * 0.52 + 6 : 0;
+    const badgeClear = hasBadge ? bh * 1.05 + 10 : 0; // mirror v1.11.1
     const padTop = hasBadge && !badgeOnBottomSt ? Math.max(tfs * 0.62, badgeClear) : tfs * 0.62;
     const padBot = hasBadge && badgeOnBottomSt ? Math.max(tfs * 0.62, badgeClear) : tfs * 0.62;
     const mainW = hasTitle
@@ -420,8 +426,8 @@ export function CenterCanvas() {
       : 0;
     const mainHAuto = Math.max(blockH + padTop + padBot, tfs * 1.9);
     const mainH = hasTitle
-      ? hPct > 0
-        ? Math.min(h * 0.9, Math.max(mainHAuto, (h * hPct) / 100))
+      ? targetH > 0
+        ? Math.max(targetH, blockH + 2 * padMin) // manual dipakai; min konten
         : mainHAuto
       : 0;
     const glow = Math.max(w * 0.02, 10);
@@ -441,7 +447,8 @@ export function CenterCanvas() {
       badgeOnBottom,
       hasTitle, hasBadge,
       pngW, pngH,
-      titleTop: mainTop + Math.max(padTop, (mainH - blockH) / 2) + tfs * 0.1,
+      titleTop: mainTop + mainH / 2 - blockH / 2, // v1.11.1: center vertikal
+      lineH,
       glow,
     };
   }, [settings.videoFrameStyle, settings.videoFrameWidthPct, settings.videoFrameHeightPct, settings.poster.enabled, settings.videoTitleText, settings.videoPartBadge, title, partLabel, dims.w, dims.h]);
@@ -739,7 +746,7 @@ export function CenterCanvas() {
                       <>
                         {vframe.hasTitle && (
                           <div
-                            className="absolute flex flex-col items-start"
+                            className="absolute flex flex-col items-center text-center"
                             style={{
                               left: "50%",
                               top: `${(vframe.titleTop / vframe.pngH) * 100}%`,
@@ -747,6 +754,7 @@ export function CenterCanvas() {
                               height: `${(vframe.mainH / vframe.pngH) * 100}%`,
                               transform: "translate(-50%, 0)",
                               background: "rgba(8,10,24,0.45)",
+                              lineHeight: `${vframe.lineH}px`,
                               border: `${cq(2)} solid ${cs.frame}`,
                               borderRadius: cq(Math.max(12, Math.min(30, vframe.mainH * 0.12))),
                               boxShadow: `0 0 ${cq(vframe.glow * 0.8)} ${cs.frame}66, 0 0 ${cq(vframe.glow * 1.6)} ${cs.frame}33`,

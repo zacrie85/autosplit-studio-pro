@@ -480,20 +480,26 @@ pub fn build_filter_complex(
             let frm_input = INPUTS.frame + 1;
             chains.push(format!("[{f}:v]null[frm]", f = frm_input));
             let (fx, fy) = plan.video_frame_pos;
-            let pngx = format!("max(2,min(w-{}-2,{:.4}*w-{}/2))", vp.png_w, clamp_pos(fx), vp.png_w);
-            let pngy = format!("max(2,min(h-{}-2,{:.4}*h-{}/2))", vp.png_h, clamp_pos(fy), vp.png_h);
+            // v1.11.1 FIX: di filter overlay, `w`/`h` = ukuran OVERLAY (PNG),
+            // bukan video — PNG selalu mentok pojok kiri-atas. Pakai
+            // main_w/main_h. (drawtext tetap pakai w/h — konteks frame main.)
+            let pngx = format!("max(2,min(main_w-{}-2,{:.4}*main_w-{}/2))", vp.png_w, clamp_pos(fx), vp.png_w);
+            let pngy = format!("max(2,min(main_h-{}-2,{:.4}*main_h-{}/2))", vp.png_h, clamp_pos(fy), vp.png_h);
             chains.push(format!("[mv][frm]overlay=x='{pngx}':y='{pngy}'[mvf]"));
             let font = escape_font_path(font_path);
             let mut layers: Vec<String> = Vec::new();
             if settings.video_title_text && vp.has_title_box {
+                // v1.11.1: judul di-CENTER PENUH di tengah frame — x dan y
+                // memakai text_w/text_h REAL freetype (presisi, tanpa bias
+                // estimasi) + text_align=center agar tiap baris rata tengah
                 layers.push(format!(
-                    "drawtext=fontfile='{f}':textfile='{t}':fontcolor=white:fontsize={fs}:line_spacing={ls}:x='{x}':y='{y}':shadowcolor=black@0.55:shadowx=1:shadowy=1",
+                    "drawtext=fontfile='{f}':textfile='{t}':fontcolor=white:fontsize={fs}:line_spacing={ls}:text_align=center:x='{x}':y='{y}':shadowcolor=black@0.55:shadowx=1:shadowy=1",
                     f = font,
                     t = crate::poster_generator::VTITLE_TXT_TOKEN,
                     fs = vp.title_fs,
                     ls = vp.line_spacing,
                     x = format!("{pngx}+{}-text_w/2", vp.title_cx),
-                    y = format!("{pngy}+{}", vp.title_top),
+                    y = format!("{pngy}+{}-text_h/2", vp.title_cy),
                 ));
             }
             if settings.video_part_badge && vp.has_badge {
@@ -1119,6 +1125,8 @@ mod tests {
             );
             let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
             assert!(args.iter().any(|a| a == "{{VFRAME_IMG}}"), "input PNG frame ada");
+            assert!(g.contains("text_align=center"), "style {}: judul rata tengah per baris", style);
+            assert!(g.contains("min(main_w-"), "style {}: overlay pakai main_w (bukan w overlay)", style);
             assert!(g.contains("[2:v]null[frm]"), "label input frame");
             assert!(g.contains("[mv][frm]overlay=x='"), "overlay frame komposit");
             assert!(g.contains("-text_w/2':y='"), "judul/badge center di dalam box");
@@ -1142,9 +1150,10 @@ mod tests {
         s.video_frame_pos = (0.0, 1.0); // mentok pojok
         let p = plan_with(&s);
         let g = build_filter_complex(true, &p, &s, "f.ttf", 30, true);
-        assert!(g.contains("max(2,min(w-"), "x frame ter-clamp di dalam video");
-        assert!(g.contains("0.0200*w-"), "fraksi x di-clamp 0.02");
-        assert!(g.contains("0.9800*h-"), "fraksi y di-clamp 0.98");
+        // v1.11.1: overlay memakai main_w/main_h (bukan w/h overlay)
+        assert!(g.contains("max(2,min(main_w-"), "x frame ter-clamp di dalam video");
+        assert!(g.contains("0.0200*main_w-"), "fraksi x di-clamp 0.02");
+        assert!(g.contains("0.9800*main_h-"), "fraksi y di-clamp 0.98");
     }
 
     #[test]

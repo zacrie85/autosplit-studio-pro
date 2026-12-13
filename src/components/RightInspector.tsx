@@ -374,7 +374,7 @@ function FramePosterTab() {
                   />
                 </label>
                 <label className="text-[10px] text-zinc-400">
-                  Tinggi Frame (%) — {settings.videoFrameHeightPct === 0 ? "Auto" : `${settings.videoFrameHeightPct}%`}
+                  Tinggi Frame (%) — {settings.videoFrameHeightPct === 0 ? "Auto" : `${settings.videoFrameHeightPct}%`} (5–90; font ikut menyesuaikan)
                   <input
                     type="range"
                     min={0}
