@@ -3,7 +3,7 @@
 
 /** App version — must match package.json / tauri.conf.json / Cargo.toml.
  *  Shown in the TopBar so users can verify which build they run. */
-export const APP_VERSION = "1.11.1";
+export const APP_VERSION = "1.12.0";
 
 export type SplitMode = "fixedDuration" | "partCount";
 
@@ -374,14 +374,23 @@ export function fitPosterText(text: string, maxW: number, baseFs: number, minFs:
     if (dropped || lines.length > 2) continue;
     const widest = Math.max(...lines.map((l) => textEmWidth(l) * EM_SAFETY), 1e-6);
     const fsFit = Math.min(maxW / widest, baseFs);
-    const [refit, refitDropped] = wrapWords(t, maxW, fsFit, 2);
-    if (!refitDropped && refit.length <= 2 && fsFit >= minFs) {
+    const [refit, refitDropped] = wrapWords(t, maxW, fsFit, 4);
+    if (!refitDropped && refit.length <= 4 && fsFit >= minFs) {
       return { lines: refit, fontSize: Math.max(Math.floor(fsFit), Math.round(minFs)) };
     }
   }
-  // 3) truncate at min_fs across 2 lines with an ellipsis
-  const [lines] = wrapWords(t, maxW, minFs, 2);
-  if (lines.length) lines[lines.length - 1] += "…";
+  // 2b) v1.12.0: fit UTAH — 4 baris shrink base -> minFs, TANPA ellipsis
+  for (let step = 0; step <= 8; step++) {
+    const fs = minFs + (baseFs - minFs) * (1 - step / 8);
+    const [lines, dropped] = wrapWords(t, maxW, fs, 4);
+    if (!dropped && lines.length <= 4) return { lines, fontSize: Math.round(fs) };
+  }
+  // 3) di minFs belum muat 4 baris -> baris lebih banyak (tetap utuh)
+  for (const maxLines of [6, 8, 10, 12]) {
+    const [lines, dropped] = wrapWords(t, maxW, minFs, maxLines);
+    if (!dropped) return { lines, fontSize: Math.round(minFs) };
+  }
+  const [lines] = wrapWords(t, maxW, minFs, 16);
   return { lines, fontSize: Math.round(minFs) };
 }
 

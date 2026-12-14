@@ -634,19 +634,17 @@ async fn render_part(
             .map(|f| f.title_lines.join("\n"))
             .unwrap_or_else(|| plan.title_lines.join("\n"));
         let vpart_content = plan.part_lines.join("\n");
+        // v1.12.0: t1/p1 = SEMUA baris join \n (blok multiline utuh, tanpa '…')
+        // — baris ke-3+ tidak lagi ditulis ke file terpisah
+        let title1_content = plan.title_lines.join("\n");
+        let part1_content = plan.part_lines.join("\n");
         let mut steps: Vec<(&Path, &str)> = vec![
-            (title1_path.as_path(), plan.title_lines.first().map(String::as_str).unwrap_or("")),
-            (part1_path.as_path(), plan.part_lines.first().map(String::as_str).unwrap_or("")),
+            (title1_path.as_path(), title1_content.as_str()),
+            (part1_path.as_path(), part1_content.as_str()),
         ];
         if settings.video_title_text || settings.video_part_badge {
             steps.push((vtitle_path.as_path(), vtitle_content.as_str()));
             steps.push((vpart_path.as_path(), vpart_content.as_str()));
-        }
-        if plan.title_lines.len() > 1 {
-            steps.push((title2_path.as_path(), plan.title_lines[1].as_str()));
-        }
-        if plan.part_lines.len() > 1 {
-            steps.push((part2_path.as_path(), plan.part_lines[1].as_str()));
         }
         for (p, content) in steps {
             if let Err(e) = write(p, content) {

@@ -182,23 +182,27 @@ function drawPoster(
       ctx.strokeRect(0, bandY, w, bandH);
       ctx.restore();
     }
+    // v1.12.0: box menutup SELURUH blok baris (mirror drawtext box=blok)
+    const blockTw = Math.max(...layer.lines.map((l) => ctx.measureText(l).width), 1);
+    const blockH = n * lineHpx;
+    const blockTop = layer.pos.y * h - blockH / 2;
     layer.lines.forEach((line, i) => {
       const y = layer.pos.y * h + (i - (n - 1) / 2) * lineHpx;
       const cxp = layer.pos.x * w;
       const tw = ctx.measureText(line).width;
       const th = fs * 1.15;
-      // per-line frame styles (mirror of layer_filters per style)
+      // per-layer frame styles (mirror of layer_filters per style)
       if (layer.style === "glassBox") {
         if (isTitle) {
           const bw = Math.round(fs * 0.55);
-          roundRect(cxp - tw / 2 - bw, y - th / 2 - bw * 0.4, tw + 2 * bw, th + bw * 0.8, 12);
+          roundRect(cxp - blockTw / 2 - bw, blockTop - bw * 0.4, blockTw + 2 * bw, blockH + bw * 0.8, 12);
           ctx.fillStyle = "rgba(255,255,255,0.16)";
           ctx.fill();
           ctx.strokeStyle = "rgba(255,255,255,0.30)";
           ctx.lineWidth = 1;
           ctx.stroke();
         } else {
-          roundRect(cxp - tw / 2 - 12, y - th / 2 - 8, tw + 24, th + 16, 8);
+          roundRect(cxp - blockTw / 2 - 12, blockTop - 8, blockTw + 24, blockH + 16, 8);
           ctx.fillStyle = "rgba(0,0,0,0.42)";
           ctx.fill();
           ctx.strokeStyle = "rgba(255,255,255,0.40)";
@@ -207,11 +211,11 @@ function drawPoster(
         }
       } else if (layer.style === "pillBadge") {
         const bw = Math.max(8, Math.round(fs * 0.42));
-        roundRect(cxp - tw / 2 - bw, y - th / 2 - bw * 0.35, tw + 2 * bw, th + bw * 0.7, (th + bw * 0.7) / 2);
+        roundRect(cxp - blockTw / 2 - bw, blockTop - bw * 0.35, blockTw + 2 * bw, blockH + bw * 0.7, (blockH + bw * 0.7) / 2);
         ctx.fillStyle = accent;
         ctx.fill();
       } else if (layer.style === "cinematicRibbon" && !isTitle) {
-        roundRect(cxp - tw / 2 - 10, y - th / 2 - 6, tw + 20, th + 12, 6);
+        roundRect(cxp - blockTw / 2 - 10, blockTop - 6, blockTw + 20, blockH + 12, 6);
         ctx.fillStyle = "rgba(0,0,0,0.55)";
         ctx.fill();
       }

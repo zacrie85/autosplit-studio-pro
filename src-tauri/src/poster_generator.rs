@@ -217,18 +217,33 @@ fn fit_poster_text_impl(text: &str, max_w: f64, base_fs: f64, min_fs: f64, width
         let widest = lines.iter().map(|l| width(l, 1.0)).fold(0.0f64, f64::max);
         let fs_fit = (max_w / widest.max(1e-6)).min(base_fs);
         let unit2 = |s: &str| width(s, fs_fit);
-        let (refit, refit_dropped) = wrap_with(text, max_w, 2, &unit2);
-        if !refit_dropped && refit.len() <= 2 && fs_fit >= min_fs {
+        let (refit, refit_dropped) = wrap_with(text, max_w, 4, &unit2);
+        if !refit_dropped && refit.len() <= 4 && fs_fit >= min_fs {
             let fs_final = fs_fit.floor().max(min_fs.round());
             return FittedText { lines: refit, font_size: fs_final as u32 };
         }
     }
-    // 3) truncate at min_fs across 2 lines with an ellipsis
-    let unit = |s: &str| width(s, min_fs);
-    let (mut lines, _dropped) = wrap_with(text, max_w, 2, &unit);
-    if let Some(last) = lines.last_mut() {
-        last.push('…');
+    // 2b) v1.12.0: fit UTAH — wrap sampai 4 baris, shrink base -> min_fs;
+    //     TANPA ellipsis (judul sangat panjang tetap tampil seluruhnya)
+    for step in 0..=8usize {
+        let fs = min_fs + (base_fs - min_fs) * (1.0 - step as f64 / 8.0);
+        let unit = |s: &str| width(s, fs);
+        let (refit, refit_dropped) = wrap_with(text, max_w, 4, &unit);
+        if !refit_dropped && refit.len() <= 4 {
+            return FittedText { lines: refit, font_size: fs.round() as u32 };
+        }
     }
+    // 3) v1.12.0: di min_fs pun belum muat 4 baris -> baris lebih banyak
+    //    (tetap UTAH, tidak pernah ada '…')
+    let unit = |s: &str| width(s, min_fs);
+    for max_lines in [6usize, 8, 10, 12] {
+        let (lines, dropped) = wrap_with(text, max_w, max_lines, &unit);
+        if !dropped {
+            return FittedText { lines, font_size: min_fs.round() as u32 };
+        }
+    }
+    // fallback praktis-tak-terjadi: 16 baris di min_fs
+    let (lines, _) = wrap_with(text, max_w, 16, &unit);
     FittedText { lines, font_size: min_fs.round() as u32 }
 }
 
@@ -380,14 +395,25 @@ fn drawtext_layer(
 
 /// Center-anchored x/y expressions for one line of a layer.
 /// `line_idx`/`line_count` offset multi-line titles vertically.
-fn line_pos_exprs(layer: &TextLayer, dims: (u32, u32), line_idx: usize, line_count: usize) -> (String, String) {
+fn line_pos_exprs(layer: &TextLayer, dims: (u32, u32), _line_idx: usize, _line_count: usize) -> (String, String) {
+    // v1.12.0: blok multiline di-CENTER di titik layer — drawtext memakai
+    // text_h REAL (presisi, semua baris), bukan estimasi per-baris
+    block_pos_exprs(layer, dims)
+}
+
+/// v1.12.0: x = center-x; y = titik layer minus setengah tinggi blok teks
+/// REAL (text_h) — blok selalu di-tengah titik yang dipilih, seberapa pun
+/// banyak barisnya.
+fn block_pos_exprs(layer: &TextLayer, dims: (u32, u32)) -> (String, String) {
     let (_w, h) = dims;
-    let line_h = layer.font_size as f64 * 1.32;
-    let offset_lines = line_idx as f64 - (line_count as f64 - 1.0) / 2.0;
-    let y = clamp_pos(layer.pos_y) + offset_lines * line_h / h as f64;
     let x = format!("{:.4}*w-text_w/2", clamp_pos(layer.pos_x));
-    let y = format!("{:.4}*h-text_h/2", clamp_pos(y));
+    let y = format!("{:.4}*h-text_h/2", clamp_pos(layer.pos_y));
     (x, y)
+}
+
+/// Jarak antar baris (px) untuk blok multiline drawtext.
+fn block_line_spacing(layer: &TextLayer) -> u32 {
+    ((layer.font_size as f64 * 0.32).round() as u32).max(3)
 }
 
 /// drawtext/drawbox fragments for ONE text layer with its own frame style.
@@ -402,12 +428,22 @@ pub fn layer_filters(
 ) -> Vec<String> {
     let fs = layer.font_size;
     let (w, h) = dims;
-    let tokens: [&str; 2] = if is_title {
-        [TITLE_TXT_TOKEN, TITLE2_TXT_TOKEN]
-    } else {
-        [PART_TXT_TOKEN, PART2_TXT_TOKEN]
-    };
+    // v1.12.0: SATU textfile multiline utuh per layer (baris ke-3+ tidak
+    // lagi duplikat baris 2); drawtext memakai text_align=center
+    let token: &str = if is_title { TITLE_TXT_TOKEN } else { PART_TXT_TOKEN };
     let mut out: Vec<String> = Vec::new();
+    let ls = block_line_spacing(layer);
+    let block = |extra: &str, color: &str| {
+        drawtext_layer(
+            fontfile_escaped,
+            token,
+            color,
+            fs,
+            &format!("{:.4}*w-text_w/2", clamp_pos(layer.pos_x)),
+            &format!("{:.4}*h-text_h/2", clamp_pos(layer.pos_y)),
+            &format!(":line_spacing={ls}:text_align=center{extra}", ls = ls),
+        )
+    };
 
     // shadow extra shared by several styles
     let shadow = |dx: u32, dy: u32, alpha: &str| {
@@ -416,59 +452,26 @@ pub fn layer_filters(
 
     match layer.style {
         FrameStyle::None => {
-            for (i, _line) in layer.lines.iter().enumerate() {
-                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
-                out.push(drawtext_layer(
-                    fontfile_escaped,
-                    tokens[i.min(1)],
-                    &layer.color,
-                    fs,
-                    &x,
-                    &y,
-                    &shadow(if is_title { 3 } else { 2 }, if is_title { 3 } else { 2 }, "0.65"),
-                ));
-            }
+            out.push(block(
+                &shadow(if is_title { 3 } else { 2 }, if is_title { 3 } else { 2 }, "0.65"),
+                &layer.color,
+            ));
         }
         FrameStyle::GlassBox => {
-            for (i, _line) in layer.lines.iter().enumerate() {
-                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
-                let extra = if is_title {
-                    format!(
-                        ":box=1:boxcolor=white@0.16:boxborderw={bw}:borderw=1:bordercolor=white@0.30",
-                        bw = (fs as f64 * 0.55).round()
-                    )
-                } else {
-                    ":box=1:boxcolor=black@0.42:boxborderw=12:borderw=1:bordercolor=white@0.40".to_string()
-                };
-                out.push(drawtext_layer(fontfile_escaped, tokens[i.min(1)], &layer.color, fs, &x, &y, &extra));
-            }
+            let extra = if is_title {
+                format!(
+                    ":box=1:boxcolor=white@0.16:boxborderw={bw}:borderw=1:bordercolor=white@0.30",
+                    bw = (fs as f64 * 0.55).round()
+                )
+            } else {
+                ":box=1:boxcolor=black@0.42:boxborderw=12:borderw=1:bordercolor=white@0.40".to_string()
+            };
+            out.push(block(&extra, &layer.color));
         }
         FrameStyle::NeonBorder => {
             // soft glow pass under a crisp neon-outlined text
-            for (i, _line) in layer.lines.iter().enumerate() {
-                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
-                out.push(drawtext_layer(
-                    fontfile_escaped,
-                    tokens[i.min(1)],
-                    title_color_fallback,
-                    fs,
-                    &x,
-                    &y,
-                    ":borderw=10:bordercolor=0x818CF8@0.28",
-                ));
-            }
-            for (i, _line) in layer.lines.iter().enumerate() {
-                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
-                out.push(drawtext_layer(
-                    fontfile_escaped,
-                    tokens[i.min(1)],
-                    &layer.color,
-                    fs,
-                    &x,
-                    &y,
-                    ":borderw=2:bordercolor=0x818CF8",
-                ));
-            }
+            out.push(block(":borderw=10:bordercolor=0x818CF8@0.28", title_color_fallback));
+            out.push(block(":borderw=2:bordercolor=0x818CF8", &layer.color));
         }
         FrameStyle::CinematicRibbon => {
             if is_title {
@@ -487,38 +490,21 @@ pub fn layer_filters(
                     ac = title_color_fallback
                 ));
             }
-            for (i, _line) in layer.lines.iter().enumerate() {
-                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
-                let extra = if is_title {
-                    shadow(1, 1, "0.6")
-                } else {
-                    ":box=1:boxcolor=black@0.55:boxborderw=10".to_string()
-                };
-                out.push(drawtext_layer(fontfile_escaped, tokens[i.min(1)], &layer.color, fs, &x, &y, &extra));
-            }
+            let extra = if is_title {
+                shadow(1, 1, "0.6")
+            } else {
+                ":box=1:boxcolor=black@0.55:boxborderw=10".to_string()
+            };
+            out.push(block(&extra, &layer.color));
         }
         FrameStyle::PillBadge => {
             // solid accent pill with dark text
-            for (i, _line) in layer.lines.iter().enumerate() {
-                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
-                let extra = format!(":box=1:boxcolor=0x818CF8:boxborderw={bw}", bw = (fs as f64 * 0.42).round().max(8.0));
-                out.push(drawtext_layer(
-                    fontfile_escaped,
-                    tokens[i.min(1)],
-                    "0x0B0B0F",
-                    fs,
-                    &x,
-                    &y,
-                    &extra,
-                ));
-            }
+            let extra = format!(":box=1:boxcolor=0x818CF8:boxborderw={bw}", bw = (fs as f64 * 0.42).round().max(8.0));
+            out.push(block(&extra, "0x0B0B0F"));
         }
         FrameStyle::CleanShadow => {
-            for (i, _line) in layer.lines.iter().enumerate() {
-                let (x, y) = line_pos_exprs(layer, dims, i, layer.lines.len());
-                let extra = if is_title { shadow(4, 4, "0.85") } else { shadow(2, 2, "0.80") };
-                out.push(drawtext_layer(fontfile_escaped, tokens[i.min(1)], &layer.color, fs, &x, &y, &extra));
-            }
+            let extra = if is_title { shadow(4, 4, "0.85") } else { shadow(2, 2, "0.80") };
+            out.push(block(&extra, &layer.color));
         }
     }
     let _ = (w, vertical);
@@ -901,10 +887,12 @@ mod tests {
         };
         let chain = build_poster_video_chain(&p);
         assert!(chain.contains(TITLE_TXT_TOKEN), "line 1 token");
-        assert!(chain.contains(TITLE2_TXT_TOKEN), "line 2 token");
-        // the two title lines sit at different y
-        let n = chain.matches(TITLE_TXT_TOKEN).count() + chain.matches(TITLE2_TXT_TOKEN).count();
-        assert!(n >= 4, "glow+main passes per line for glassbox? got {n}");
+        assert!(chain.contains("text_align=center"), "v1.12.0: blok rata tengah per baris");
+        // v1.12.0: blok multiline utuh (neon = 2 pass glow+core, bukan
+        // per-baris); TITLE2 tidak dipakai lagi
+        let n = chain.matches(TITLE_TXT_TOKEN).count();
+        assert!(n == 2, "2 pass neon blok judul, got {n}");
+        assert!(!chain.contains(TITLE2_TXT_TOKEN), "TITLE2 tidak lagi dipakai");
     }
 
     #[test]
@@ -925,19 +913,37 @@ mod tests {
         let long = "Tutorial Membuat Konten Video Sinematik Dengan Kamera HP Untuk Pemula Sampai Mahir";
         let f = fit_poster_text(long, 400.0, 40.0, 16.0);
         assert!(f.lines.len() >= 2, "should wrap: {:?}", f.lines);
-        assert!(f.lines.len() <= 2, "max 2 lines: {:?}", f.lines);
+        assert!(f.lines.len() <= 4, "v1.12.0 max 4 lines (utuh): {:?}", f.lines);
+        // v1.12.0: seluruh teks terjaga (tanpa '…')
+        assert_eq!(f.lines.join(" "), long, "judul utuh tanpa pemotongan");
     }
 
     #[test]
-    fn fit_truncates_impossible_titles() {
+    fn fit_very_long_title_fully_visible() {
+        // v1.12.0: judul SANGAT panjang tetap tampil SELURUHNYA, tanpa '…'
+        let long = "AJENG FEBRIA - HELIKOPTER TURUN KE PADANG _ IDOL IDOL (OFFICIAL MV AMBYAR EVERYWHERE)";
+        let f = fit_poster_text(long, 720.0 * 0.88, 46.0, 16.0);
+        assert!(f.lines.len() >= 2, "panjang -> beberapa baris: {:?}", f.lines);
+        assert_eq!(f.lines.join(" "), long, "seluruh kata ada, tanpa '…'");
+        for l in &f.lines {
+            let est = text_em_width(l) * f.font_size as f64 * EM_SAFETY;
+            assert!(est <= 720.0 * 0.88 + 1e-6, "line '{l}' est {est:.0}px overflows");
+        }
+    }
+
+    #[test]
+    fn fit_impossible_titles_stay_full() {
+        // v1.12.0: TIDAK ada lagi pemotongan — judul tak-muapun tampil utuh
+        // (baris dibanyakan sampai muat, font tetap di min_fs)
         let long = "a ".repeat(200).trim().to_string();
         let f = fit_poster_text(&long, 300.0, 40.0, 14.0);
         assert_eq!(f.font_size, 14);
         let joined = f.lines.join(" ");
-        assert!(joined.ends_with('…'), "truncated: {joined}");
+        assert!(!joined.contains('…'), "tanpa ellipsis");
+        assert_eq!(joined, long, "SELURUH kata tetap ada");
         for l in &f.lines {
             let est = text_em_width(l) * f.font_size as f64 * EM_SAFETY;
-            assert!(est <= 300.0 + 1e-6, "truncated line still overflows: {est:.0}");
+            assert!(est <= 300.0 + 1e-6, "line still overflows: {est:.0}");
         }
     }
 
