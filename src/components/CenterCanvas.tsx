@@ -355,17 +355,19 @@ export function CenterCanvas() {
     if (!settings.poster.enabled) return null;
     // palet & posisi badge per style komposit (mirror plan_part di Rust)
     const st = settings.videoFrameStyle - 6; // 1..5 palet lama, 6 emerald
-    const badgeOnBottomSt = settings.videoFrameStyle === 10;
+    // v1.13.0: PART selalu di bawah (semua style komposit)
+    const badgeOnBottomSt = settings.videoFrameStyle >= 6;
     const hasTitle = settings.videoTitleText && title.trim().length > 0;
     const hasBadge = settings.videoPartBadge && partLabel.trim().length > 0;
     const unit = (s2: string, fs: number) => textEmWidth(s2) * 1.1 * fs;
     const w = dims.w;
     const h = dims.h;
-    const baseFs = Math.min(92, Math.max(22, h * 0.05));
     // v1.11.0: LEBAR manual — teks di-fit ke lebar frame pilihan user
     const wPct = settings.videoFrameWidthPct;
     const hPct = settings.videoFrameHeightPct;
     const targetW = wPct > 0 ? Math.min(w * 0.95, Math.max(w * 0.2, (w * wPct) / 100)) : w * 0.7;
+    // v1.13.0: font ikut MEMBESAR saat frame dilebarkan (mirror Rust)
+    const baseFs = Math.min(150, Math.max(22, h * 0.05, targetW * 0.105));
     // v1.11.1: TINGGI manual — font menyesuaikan lebar DAN tinggi frame
     const targetH = hPct > 0 ? Math.min(h * 0.9, Math.max(h * 0.05, (h * hPct) / 100)) : 0;
     const padMin = Math.max(6, h * 0.008);
@@ -416,7 +418,8 @@ export function CenterCanvas() {
     const blockW = Math.max(1, ...lines.map((l) => unit(l, tfs)));
     const lineH = tfs * 1.17; // tinggi baris nyata (mirror 1.17em freetype)
     const blockH = n * lineH + (n - 1) * ls;
-    const bfs = Math.max(12, Math.min(44, Math.max(14, h * 0.026)));
+    // v1.13.0: badge ikut ukuran font judul (mirror Rust)
+    const bfs = Math.max(12, Math.min(44, tfs * 0.42));
     const bw = hasBadge ? Math.min(w * 0.6, Math.max(110, unit(partLabel, bfs) + 2 * bfs * 0.85)) : 0;
     const bh = hasBadge ? bfs * 1.85 : 0;
     // v1.11.0 FIX: badge tidak menutupi judul — pad sisi badge > penetrasi

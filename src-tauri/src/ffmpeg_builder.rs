@@ -165,13 +165,15 @@ pub fn plan_part(
             && poster.enabled
             && (settings.video_title_text || settings.video_part_badge)
         {
+            // v1.13.0: PART selalu di BAWAH frame (permintaan user) —
+            // semua style komposit 6..11
             let (pal, bottom) = match settings.video_frame_style {
-                7 => (2, false),
-                8 => (3, false),
-                9 => (4, false),
+                7 => (2, true),
+                8 => (3, true),
+                9 => (4, true),
                 10 => (5, true),
-                11 => (6, false),
-                _ => (1, false),
+                11 => (6, true),
+                _ => (1, true),
             };
             // judul di-fit ULANG ke LEBAR frame pilihan user, ≤4 baris TANPA
             // pemotongan (judul panjang tampil utuh)
@@ -1135,11 +1137,8 @@ mod tests {
             let vp = p.video_frame.as_ref().unwrap();
             assert!(vp.title_lines.len() <= 4, "maksimal 4 baris");
             assert!(vp.png_w > 0 && vp.png_h > 0, "dimensi PNG valid");
-            if style == 10 {
-                assert!(vp.badge_on_bottom, "ribbon komposit: badge di bawah frame");
-            } else {
-                assert!(!vp.badge_on_bottom, "badge menempel di tepi atas");
-            }
+            // v1.13.0: PART selalu di bawah untuk SEMUA style komposit
+            assert!(vp.badge_on_bottom, "badge komposit di bawah frame");
         }
     }
 

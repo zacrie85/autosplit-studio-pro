@@ -1282,7 +1282,9 @@ pub fn build_video_frame_plan(
     let pad_min = (h * 0.008).max(6.0);
     // judul: shrink sampai muat penuh LEBAR dan TINGGI frame (≤4 baris,
     // tanpa pemotongan; fs minimum 12 agar bisa jauh lebih kecil)
-    let base_fs = (h * 0.050).clamp(22.0, 92.0);
+    // v1.13.0: font ikut MEMBESAR saat frame dilebarkan (base juga dari
+    // LEBAR frame), dibatasi agar tidak absurd (150px)
+    let base_fs = (h * 0.050).clamp(22.0, 92.0).max(target_w * 0.105).min(150.0);
     let max_h_fit = if target_h > 0.0 {
         Some((target_h - 2.0 * pad_min).max(h * 0.04))
     } else {
@@ -1305,7 +1307,9 @@ pub fn build_video_frame_plan(
     let line_h = tfs * 1.17;
     let block_h = n * line_h + (n - 1.0) * ls;
     // ukuran badge dihitung lebih dulu (dipakai clearance di bawah)
-    let bfs = (h * 0.026).clamp(14.0, 44.0).max(12.0);
+    // v1.13.0: badge ikut ukuran font judul — mengecil saat frame judul
+    // mengecil, membesar saat frame dilebarkan (cap 44px)
+    let bfs = (tfs * 0.42).clamp(12.0, 44.0);
     let bw = if has_badge { (unit(label, bfs) + 2.0 * bfs * 0.85).clamp(110.0, w * 0.60) } else { 0.0 };
     let bh = if has_badge { bfs * 1.85 } else { 0.0 };
     // v1.11.0 FIX: badge tidak boleh MENUTUPI judul — padding di sisi badge
